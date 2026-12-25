@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/alexgorbatchev/godeps"
+	"github.com/alexgorbatchev/godeps/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/alexgorbatchev/goshazam"
