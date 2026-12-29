@@ -11,7 +11,8 @@ import sys
 import tempfile
 import threading
 import wave
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 from urllib.parse import urlsplit
 
 
@@ -125,11 +126,11 @@ def main():
         short = path / "short.wav"
         fixture_wav(short, 64)
         assert "No matches found." in ok(blood, "recognize", str(short), env=env)
-        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        with TCPServer(("127.0.0.1", 0), Handler) as server:
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
-                check_network(blood, audio, f"http://127.0.0.1:{server.server_port}", path, env)
+                check_network(blood, audio, f"http://127.0.0.1:{server.server_address[1]}", path, env)
             finally:
                 server.shutdown()
                 thread.join()
