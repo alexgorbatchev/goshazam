@@ -2,7 +2,7 @@
 
 Recognize audio from a local file, generate a Shazam signature offline, or find related tracks by ID. This port uses the standalone Blood Shazam client and shared CLI libraries pinned in its dependency lock.
 
-Build with Blood 0.0.25 and just. Recognition and signatures require FFmpeg on PATH or in the goshazam managed bin directory. Recognition and related tracks use curl. The parity tests also need Go and Python 3.
+Build with Blood 0.0.26 and just. Recognition and signatures require FFmpeg on PATH or in the goshazam managed bin directory. Recognition and related tracks use curl. The parity tests also need Go and Python 3.
 
 ```sh
 just blood setup
