@@ -18,7 +18,7 @@ import time
 import wave
 from http.server import BaseHTTPRequestHandler
 from socketserver import TCPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -101,7 +101,11 @@ def check_network(blood, audio, base, path, env):
     assert "1. Generated - Fixture (Key: 42)" in ok(blood, "related", "42", env=local)
     related = json.loads(ok(blood, "related", "42", "--json", env=local))
     assert related["tracks"][0]["key"] == "42"
-    assert "track-similarities-id-42" in Handler.requests[-1][0]
+    related_url = urlsplit(Handler.requests[-1][0])
+    assert related_url.path.endswith("/track-similarities-id-42"), related_url
+    assert parse_qs(related_url.query, keep_blank_values=True) == {
+        "startFrom": ["0"], "pageSize": ["10"], "connected": [""], "channel": [""],
+    }
 
 
 def process_exists(pid):
@@ -112,7 +116,8 @@ def process_exists(pid):
     return True
 
 
-def interrupt(blood, args, env, marker, listener=None):
+def interrupt(blood, args, env, marker, listener=None, *, host=None,
+              interrupt_signal=signal.SIGINT, staged_body=False):
     # Files let us observe the CLI's exit even if a leaked child still holds its
     # output descriptors open. The PID side channel also lets us clean up that leak.
     marker.unlink(missing_ok=True)
@@ -125,15 +130,15 @@ def interrupt(blood, args, env, marker, listener=None):
                     conn, _ = listener.accept()
                     conn.settimeout(5)
                     with conn.makefile("rb") as requests:
-                        assert requests.readline().startswith(b"CONNECT amp.shazam.com:443 ")
+                        assert requests.readline().startswith(f"CONNECT {host}:443 ".encode())
                         parse_headers(requests)
-                    assert len(list(Path(env["TMPDIR"]).glob("shazam-request-*/body.json"))) == 1
+                    assert len(list(Path(env["TMPDIR"]).glob("shazam-request-*/body.json"))) == int(staged_body)
                 deadline = time.monotonic() + 5
                 while not marker.exists() or marker.stat().st_size == 0:
                     assert child.poll() is None and time.monotonic() < deadline, args
                     time.sleep(0.01)
                 pid = int(marker.read_text())
-                child.send_signal(signal.SIGINT)
+                child.send_signal(interrupt_signal)
                 status = child.wait(timeout=5)
                 stdout.seek(0)
                 stderr.seek(0)
@@ -143,8 +148,20 @@ def interrupt(blood, args, env, marker, listener=None):
                 )
                 assert not process_exists(pid), f"child {pid} survived cancellation: {args}"
                 if conn is not None:
-                    assert conn.recv(1) == b"", "recognition kept its proxy connection open"
-                    assert not list(Path(env["TMPDIR"]).iterdir()), "recognition left staged files"
+                    assert conn.recv(1) == b"", f"proxy connection still open: {args}"
+                    assert not list(Path(env["TMPDIR"]).iterdir()), f"left staged files: {args}"
+                    if not staged_body:
+                        # Observe beyond the client's 500 ms first retry delay.
+                        listener.settimeout(0.65)
+                        try:
+                            retry, _ = listener.accept()
+                        except socket.timeout:
+                            pass
+                        else:
+                            retry.close()
+                            raise AssertionError(f"unexpected retry after cancellation: {args}")
+                        finally:
+                            listener.settimeout(5)
             finally:
                 if conn is not None:
                     conn.close()
@@ -192,12 +209,16 @@ def check_cancellation(blood, audio, path, env):
             "args = sys.argv[1:]\n"
             f"assert args[args.index('--proxy') + 1] == {address!r}\n"
             f"pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))\n"
-            f"os.execv({real_curl!r}, [{real_curl!r}, *args])\n"
+            f"os.execv({real_curl!r}, [{real_curl!r}, '--disable', '--noproxy', '', *args])\n"
         )
         curl.chmod(0o700)
         # Stall the HTTPS tunnel on loopback. Neither the proxy fixture nor the
         # wrapper will forward traffic to a hosted service.
-        interrupt(blood, ["--proxy", address, "recognize", str(audio)], local, marker, proxy)
+        interrupt(blood, ["--proxy", address, "recognize", str(audio)], local, marker, proxy,
+                  host="amp.shazam.com", staged_body=True)
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            interrupt(blood, ["--proxy", address, "related", "42"], local, marker, proxy,
+                      host="cdn.shazam.com", interrupt_signal=signum)
 
 
 def main():

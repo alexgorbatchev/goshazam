@@ -4,6 +4,11 @@ priv const VERSION: str = "0.8.0"
 
 priv struct InputError { message: str }
 
+priv enum Request {
+    Audio { file: str, signature_only: bool },
+    Related { id: u64 },
+}
+
 priv fn app() -> cli_command_kit.App fails { cli_command_kit.SetupError } {
     let spec = cli.with_version(cli.root("goshazam", "Recognize music from local audio files"), VERSION)
     let recognize = cli.sub(mut spec, cli.ROOT_CMD, "recognize", "Recognize music from an audio file")
@@ -90,6 +95,19 @@ priv fn run_audio(file: str, move settings: shazam.Config, signature_only: bool,
     }
 }
 
+priv fn run_request(request: Request, move settings: shazam.Config, json: bool, cancel: std.tasks.CancelSource)
+    -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random }
+    fails { InputError, shazam.Error, std.json.Bad } {
+    match request {
+        .Audio { file, signature_only } => run_audio(file, move settings, signature_only, json, cancel)?,
+        .Related { id } => {
+            let client = shazam.Client.new(move settings)?
+            let page = shazam.Pagination { limit: 10, offset: 0 }
+            related_text(client.related_tracks_cancellable(id, page, cancel)?, json)?
+        },
+    }
+}
+
 priv fn watch_interrupts(ready: std.sync.Channel<Result<(), std.sys.IoError>>,
     cancel: std.tasks.CancelSource, finished: std.tasks.CancelSource)
     needs { std.sys.Signals, std.sys.Stdio } {
@@ -110,13 +128,13 @@ priv fn watch_interrupts(ready: std.sync.Channel<Result<(), std.sys.IoError>>,
     }
 }
 
-priv fn run_interruptible_audio(file: str, move settings: shazam.Config, signature_only: bool, json: bool)
+priv fn run_interruptible(request: Request, move settings: shazam.Config, json: bool)
     -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
         std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { InputError, shazam.Error, std.json.Bad, std.sys.IoError } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
-    if std.os.target() is .Windows { return run_audio(file, move settings, signature_only, json, cancel)? }
+    if std.os.target() is .Windows { return run_request(request, move settings, json, cancel)? }
 
     let ready = std.sync.Channel.new<Result<(), std.sys.IoError>>(1)
     defer std.sync.Channel.release(move ready)
@@ -133,7 +151,7 @@ priv fn run_interruptible_audio(file: str, move settings: shazam.Config, signatu
                 _ => fail std.sys.IoError { kind: .Invalid, path: "signal watcher" },
             }
             started?
-            run_audio(file, move settings, signature_only, json, cancel)?
+            run_request(request, move settings, json, cancel)?
         }
         if cancel.is_cancelled() { fail shazam.Error.Cancelled }
         move output
@@ -147,23 +165,22 @@ priv fn run(matches: cli.Matches) -> str
     let command = cli.chosen(matches, cli.ROOT_CMD)
     let name = matches.spec.command_name(command)
     let json = (cli.texts(matches, cli.ROOT_CMD, "json").get_cloned(0) ?? "false") == "true"
-    let settings = config(matches)
-    match name {
+    let request = match name {
         "recognize" | "signature" => {
             let file = cli.texts(matches, command, "audio-file").get_cloned(0) ?? ""
-            run_interruptible_audio(file, move settings, name == "signature", json)?
+            Request.Audio { file: move file, signature_only: name == "signature" }
         },
         "related" => {
             let raw = cli.texts(matches, command, "track-id").get_cloned(0) ?? ""
             let id = try { std.text.parse_u64(raw)? } catch {
                 _ => fail InputError { message: "invalid track ID: $raw" },
             }
-            let client = shazam.Client.new(move settings)?
-            related_text(client.related_tracks(id, shazam.Pagination { limit: 10, offset: 0 })?, json)?
+            Request.Related { id }
         },
         "upgrade" => fail InputError { message: "Self-update requires a published Blood build of goshazam" },
         _ => fail InputError { message: "Choose a command with goshazam --help" },
     }
+    run_interruptible(request, config(matches), json)?
 }
 
 priv fn error_message(error: shazam.Error) -> str {
