@@ -3,7 +3,7 @@ Package {
     version: "0.8.0"
     toolchain: "0.0.25"
     entry: "goshazam_cli.main"
-    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
     grants: [Grant { via: ["shazam", "audio"], caps: [.Fs] }]
     deps: [
         Dep {
@@ -13,7 +13,7 @@ Package {
         },
         Dep {
             name: "cli_deps"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "08ecc15e701145c74fd4e90895456f64a3077cc6" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "12ff7813cf5601423348c6ca8b8d06130f8cb95b" }
             caps: [.Env, .Fs, .Process]
         },
         Dep {

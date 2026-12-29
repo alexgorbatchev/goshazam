@@ -49,18 +49,101 @@ priv fn config(matches: cli.Matches) -> shazam.Config {
     }
 }
 
-priv fn audio_decoder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
+priv fn audio_decoder(cancel: std.tasks.CancelSource) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError, shazam.Error } {
     let dep = cli_deps.Dependency { name: "ffmpeg", minimum: "0.0.0", version_args: ["-version"] }
     try {
-        cli_deps.executable(dep, cli_deps.managed_bin_dir("goshazam")?)?
+        cli_deps.executable(dep, cli_deps.managed_bin_dir("goshazam")?, .Some(cancel))?
     } catch {
+        cli_deps.Error.Cancelled => fail shazam.Error.Cancelled,
         _ => fail InputError { message: "FFmpeg is required on PATH or in the goshazam managed bin directory" },
     }
 }
 
-priv fn run(matches: cli.Matches) -> str
+priv fn run_audio(file: str, move settings: shazam.Config, signature_only: bool, json: bool,
+    cancel: std.tasks.CancelSource) -> str
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random }
     fails { InputError, shazam.Error, std.json.Bad } {
+    settings.ffmpeg = audio_decoder(cancel)?
+    let client = shazam.Client.new(move settings)?
+    try {
+        if signature_only {
+            let .Some(signature) = client.signature_file_cancellable(file, cancel)? else {
+                fail InputError { message: "insufficient audio data to generate signature" }
+            }
+            signature_text(signature, json)?
+        } else {
+            recognition_text(client.recognize_file_cancellable(file, cancel)?, json)?
+        }
+    } catch {
+        shazam.Error.DecodeAudio { message } => {
+            // The cancellable library path does not include FFmpeg's stderr.
+            let detail = try {
+                let _ = std.sys.Fs.stat(file)?
+                message
+            } catch {
+                std.sys.IoError { kind, .. } => kind.message(),
+            }
+            fail InputError { message: "$file: $detail" }
+        },
+        _ => ?,
+    }
+}
+
+priv fn watch_interrupts(ready: std.sync.Channel<Result<(), std.sys.IoError>>,
+    cancel: std.tasks.CancelSource, finished: std.tasks.CancelSource)
+    needs { std.sys.Signals, std.sys.Stdio } {
+    let signals = try { std.sys.Signals.open([.Int, .Term])? } catch {
+        error => { let _ = ready.send(.Err(error)); return },
+    }
+    defer {
+        try { std.sys.Signals.close(move signals)? } catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln(kind.message()),
+        }
+    }
+    let _ = ready.send(.Ok(()))
+    while !finished.is_cancelled() {
+        let interrupted = try { std.sys.Signals.wait(signals, .Some(25_000_000))?.is_some() } catch {
+            std.sys.IoError { .. } => true,
+        }
+        if interrupted { cancel.cancel() }
+    }
+}
+
+priv fn run_interruptible_audio(file: str, move settings: shazam.Config, signature_only: bool, json: bool)
+    -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
+        std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { InputError, shazam.Error, std.json.Bad, std.sys.IoError } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    if std.os.target() is .Windows { return run_audio(file, move settings, signature_only, json, cancel)? }
+
+    let ready = std.sync.Channel.new<Result<(), std.sys.IoError>>(1)
+    defer std.sync.Channel.release(move ready)
+    let finished = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move finished)
+    scope {
+        let watcher = fork { watch_interrupts(ready, cancel, finished) }
+        let output = {
+            defer {
+                finished.cancel()
+                std.tasks.Task.join_ok(move watcher)
+            }
+            let started = try { ready.recv()? } catch {
+                _ => fail std.sys.IoError { kind: .Invalid, path: "signal watcher" },
+            }
+            started?
+            run_audio(file, move settings, signature_only, json, cancel)?
+        }
+        if cancel.is_cancelled() { fail shazam.Error.Cancelled }
+        move output
+    }
+}
+
+priv fn run(matches: cli.Matches) -> str
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
+        std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { InputError, shazam.Error, std.json.Bad, std.sys.IoError } {
     let command = cli.chosen(matches, cli.ROOT_CMD)
     let name = matches.spec.command_name(command)
     let json = (cli.texts(matches, cli.ROOT_CMD, "json").get_cloned(0) ?? "false") == "true"
@@ -68,15 +151,7 @@ priv fn run(matches: cli.Matches) -> str
     match name {
         "recognize" | "signature" => {
             let file = cli.texts(matches, command, "audio-file").get_cloned(0) ?? ""
-            settings.ffmpeg = audio_decoder()?
-            let client = shazam.Client.new(move settings)?
-            if name == "signature" {
-                let .Some(signature) = client.signature_file(file)? else {
-                    fail InputError { message: "insufficient audio data to generate signature" }
-                }
-                return signature_text(signature, json)?
-            }
-            recognition_text(client.recognize_file(file)?, json)?
+            run_interruptible_audio(file, move settings, name == "signature", json)?
         },
         "related" => {
             let raw = cli.texts(matches, command, "track-id").get_cloned(0) ?? ""
@@ -104,7 +179,12 @@ priv fn error_message(error: shazam.Error) -> str {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } { entry() }
+}
+
+priv fn entry() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
+    std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let mode = cli_command_kit.mode_from_env()
     let help = cli_command_kit.HelpOptions { width: cli_command_kit.terminal_width() }
     let args = std.os.args()
@@ -126,6 +206,10 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
         InputError { message } | cli_command_kit.SetupError { message } => cli_command_kit.failure(mode, message),
         std.sys.IoError { kind, .. } => cli_command_kit.failure(mode, kind.message()),
         std.json.Bad { at, expected, .. } => cli_command_kit.failure(mode, "invalid JSON at byte $at: expected $expected"),
+        shazam.Error.Cancelled => {
+            let _ = cli_command_kit.write(cli_command_kit.failure(mode, "cancelled")) ?? 1
+            return 130
+        },
         error => cli_command_kit.failure(mode, error_message(error)),
     }
     cli_command_kit.write(response) ?? 1

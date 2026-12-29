@@ -1,15 +1,20 @@
 """Exercise both installed CLI entrypoints using generated audio and loopback HTTP."""
 
+from contextlib import suppress
+from http.client import parse_headers
 import json
 import math
 import os
 from pathlib import Path
 import shutil
+import signal
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import wave
 from http.server import BaseHTTPRequestHandler
 from socketserver import TCPServer
@@ -99,10 +104,106 @@ def check_network(blood, audio, base, path, env):
     assert "track-similarities-id-42" in Handler.requests[-1][0]
 
 
+def process_exists(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def interrupt(blood, args, env, marker, listener=None):
+    # Files let us observe the CLI's exit even if a leaked child still holds its
+    # output descriptors open. The PID side channel also lets us clean up that leak.
+    marker.unlink(missing_ok=True)
+    with tempfile.TemporaryFile(mode="w+") as stdout, tempfile.TemporaryFile(mode="w+") as stderr:
+        with subprocess.Popen([blood, *args, "--json"], env=env, stdout=stdout, stderr=stderr,
+                              start_new_session=True) as child:
+            conn = None
+            try:
+                if listener is not None:
+                    conn, _ = listener.accept()
+                    conn.settimeout(5)
+                    with conn.makefile("rb") as requests:
+                        assert requests.readline().startswith(b"CONNECT amp.shazam.com:443 ")
+                        parse_headers(requests)
+                    assert len(list(Path(env["TMPDIR"]).glob("shazam-request-*/body.json"))) == 1
+                deadline = time.monotonic() + 5
+                while not marker.exists() or marker.stat().st_size == 0:
+                    assert child.poll() is None and time.monotonic() < deadline, args
+                    time.sleep(0.01)
+                pid = int(marker.read_text())
+                child.send_signal(signal.SIGINT)
+                status = child.wait(timeout=5)
+                stdout.seek(0)
+                stderr.seek(0)
+                output, error = stdout.read(), stderr.read()
+                assert (status, output, error) == (130, "", "ERR: cancelled\n"), (
+                    args, status, output, error
+                )
+                assert not process_exists(pid), f"child {pid} survived cancellation: {args}"
+                if conn is not None:
+                    assert conn.recv(1) == b"", "recognition kept its proxy connection open"
+                    assert not list(Path(env["TMPDIR"]).iterdir()), "recognition left staged files"
+            finally:
+                if conn is not None:
+                    conn.close()
+                if marker.exists() and marker.stat().st_size:
+                    with suppress(ProcessLookupError):
+                        os.kill(int(marker.read_text()), signal.SIGKILL)
+                if child.poll() is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
+
+
+def check_cancellation(blood, audio, path, env):
+    tools = path / "cancel-tools"
+    tools.mkdir()
+    state = path / "cancel-temp"
+    state.mkdir()
+    marker = path / "cancel-pid"
+    local = dict(env, PATH=f"{tools}{os.pathsep}{env['PATH']}", AGENT="1", TMPDIR=str(state))
+    ffmpeg = tools / "ffmpeg"
+    ffmpeg.write_text(
+        f"#!{sys.executable}\n"
+        "import os, pathlib, signal, sys\n"
+        "if sys.argv[1:] == ['-version'] and os.environ['BLOCK_FFMPEG'] == 'decode':\n"
+        "    print('ffmpeg version 9.1.0')\n"
+        "else:\n"
+        f"    pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))\n"
+        "    signal.pause()\n"
+    )
+    ffmpeg.chmod(0o700)
+    for operation in ("probe", "decode"):
+        interrupt(blood, ["signature", str(audio)], dict(local, BLOCK_FFMPEG=operation), marker)
+    ffmpeg.unlink()
+
+    real_curl = shutil.which("curl", path=env["PATH"])
+    assert real_curl
+    with socket.socket() as proxy:
+        proxy.bind(("127.0.0.1", 0))
+        proxy.listen(1)
+        proxy.settimeout(5)
+        address = f"http://127.0.0.1:{proxy.getsockname()[1]}"
+        curl = tools / "curl"
+        curl.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            f"assert args[args.index('--proxy') + 1] == {address!r}\n"
+            f"pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))\n"
+            f"os.execv({real_curl!r}, [{real_curl!r}, *args])\n"
+        )
+        curl.chmod(0o700)
+        # Stall the HTTPS tunnel on loopback. Neither the proxy fixture nor the
+        # wrapper will forward traffic to a hosted service.
+        interrupt(blood, ["--proxy", address, "recognize", str(audio)], local, marker, proxy)
+
+
 def main():
     go, blood = [str(Path(arg).resolve()) for arg in sys.argv[1:]]
-    env = dict(os.environ, AGENT="0")
     with tempfile.TemporaryDirectory(prefix="goshazam-cli-") as temp:
+        env = {"PATH": os.environ["PATH"], "HOME": temp, "AGENT": "0"}
         path = Path(temp)
         audio = path / "generated tone.wav"
         fixture_wav(audio, 16000)
@@ -134,6 +235,7 @@ def main():
             finally:
                 server.shutdown()
                 thread.join()
+        check_cancellation(blood, audio, path, env)
 
 
 if __name__ == "__main__":
