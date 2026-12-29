@@ -8,7 +8,7 @@ Package {
     deps: [
         Dep {
             name: "cli_command_kit"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "2b086ad0a85a9c13f0a288960de8f97736064b8c" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "e6bd0331f4f0a1c2665e136f235e4d0d9de99da3" }
             caps: [.Env, .Fs, .Process, .Stdio]
         },
         Dep {
