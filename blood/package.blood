@@ -18,7 +18,7 @@ Package {
         },
         Dep {
             name: "shazam"
-            source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git", rev: "8bf2f59a3b9c6981b680f2e71d4cf793b6e673f1" }
+            source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git", rev: "ae90a0a05c05bb29c8816bbb3467bfe0f52ef243" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]
         },
     ]

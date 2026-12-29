@@ -94,6 +94,7 @@ priv fn run(matches: cli.Matches) -> str
 priv fn error_message(error: shazam.Error) -> str {
     match error {
         .InvalidAudio => "invalid audio input",
+        .Cancelled => "cancelled",
         .InvalidLimits => "invalid request limits",
         .InvalidSignature => "invalid Shazam signature",
         .Checksum => "invalid Shazam signature checksum",

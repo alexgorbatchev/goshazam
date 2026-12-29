@@ -31,8 +31,8 @@ Lock {
       name: "shazam"
       url: "https://github.com/alexgorbatchev/shazam-blood.git"
       version: "0.1.0"
-      commit: "8bf2f59a3b9c6981b680f2e71d4cf793b6e673f1"
-      hash: "blake3:efb8bf17856cd81eee9ac79174f26b707a82400a250c70ca3a61b37863b5f877"
+      commit: "ae90a0a05c05bb29c8816bbb3467bfe0f52ef243"
+      hash: "blake3:8061cad7fda3fe699c7e68e3ba5d4d1f49fa90774e7acb40600a5bd7682b1977"
       deps: ["audio"]
       caps: [.Clock, .Env, .Fs, .Process, .Random]
     }
