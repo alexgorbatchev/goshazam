@@ -1,0 +1,131 @@
+namespace goshazam_cli
+
+priv const VERSION: str = "0.8.0"
+
+priv struct InputError { message: str }
+
+priv fn app() -> cli_command_kit.App fails { cli_command_kit.SetupError } {
+    let spec = cli.with_version(cli.root("goshazam", "Recognize music from local audio files"), VERSION)
+    let recognize = cli.sub(mut spec, cli.ROOT_CMD, "recognize", "Recognize music from an audio file")
+    let signature = cli.sub(mut spec, cli.ROOT_CMD, "signature", "Generate a Shazam data URI signature")
+    let related = cli.sub(mut spec, cli.ROOT_CMD, "related", "Find similar tracks for a Shazam track ID")
+    let _ = cli.sub_aliased(mut spec, cli.ROOT_CMD, "upgrade", ["self-update", "update-self"], "Self-update when a Blood release is available")
+    for command in [recognize, signature] {
+        let _ = cli.arg(mut spec, command, "audio-file", .One, cli.Attrs {
+            role: .Positional { value_name: "AUDIO-FILE" },
+            help: "Local WAV, MP3, OGG, FLAC or M4A file",
+            complete: "files",
+        })
+    }
+    let _ = cli.arg(mut spec, related, "track-id", .One, cli.Attrs {
+        role: .Positional { value_name: "TRACK-ID" },
+        help: "Numeric Shazam track ID",
+    })
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "json", .Toggle, cli.Attrs {
+        role: .Flag {},
+        help: "Output raw JSON",
+    })
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "country", .Maybe, cli.Attrs {
+        role: .Option { last_wins: true, default: .Some("GB") },
+        help: "Catalog country code (e.g. US, GB)",
+    })
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "language", .Maybe, cli.Attrs {
+        role: .Option { last_wins: true, default: .Some("en-US") },
+        help: "Preferred language (e.g. en-US)",
+    })
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "proxy", .Maybe, cli.Attrs {
+        role: .Option { last_wins: true },
+        help: "HTTP, HTTPS or SOCKS5 proxy URL",
+    })
+    cli_command_kit.setup(move spec, cli_command_kit.Options {})?
+}
+
+priv fn config(matches: cli.Matches) -> shazam.Config {
+    let proxy = cli.texts(matches, cli.ROOT_CMD, "proxy").get_cloned(0) ?? ""
+    shazam.Config {
+        country: cli.texts(matches, cli.ROOT_CMD, "country").get_cloned(0) ?? "GB",
+        language: cli.texts(matches, cli.ROOT_CMD, "language").get_cloned(0) ?? "en-US",
+        proxy: if proxy.is_empty() { .None } else { .Some(move proxy) },
+    }
+}
+
+priv fn audio_decoder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
+    let dep = cli_deps.Dependency { name: "ffmpeg", minimum: "0.0.0", version_args: ["-version"] }
+    try {
+        cli_deps.executable(dep, cli_deps.managed_bin_dir("goshazam")?)?
+    } catch {
+        _ => fail InputError { message: "FFmpeg is required on PATH or in the goshazam managed bin directory" },
+    }
+}
+
+priv fn run(matches: cli.Matches) -> str
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random }
+    fails { InputError, shazam.Error, std.json.Bad } {
+    let command = cli.chosen(matches, cli.ROOT_CMD)
+    let name = matches.spec.command_name(command)
+    let json = (cli.texts(matches, cli.ROOT_CMD, "json").get_cloned(0) ?? "false") == "true"
+    let settings = config(matches)
+    match name {
+        "recognize" | "signature" => {
+            let file = cli.texts(matches, command, "audio-file").get_cloned(0) ?? ""
+            settings.ffmpeg = audio_decoder()?
+            let client = shazam.Client.new(move settings)?
+            if name == "signature" {
+                let .Some(signature) = client.signature_file(file)? else {
+                    fail InputError { message: "insufficient audio data to generate signature" }
+                }
+                return signature_text(signature, json)?
+            }
+            recognition_text(client.recognize_file(file)?, json)?
+        },
+        "related" => {
+            let raw = cli.texts(matches, command, "track-id").get_cloned(0) ?? ""
+            let id = try { std.text.parse_u64(raw)? } catch {
+                _ => fail InputError { message: "invalid track ID: $raw" },
+            }
+            let client = shazam.Client.new(move settings)?
+            related_text(client.related_tracks(id, shazam.Pagination { limit: 10, offset: 0 })?, json)?
+        },
+        "upgrade" => fail InputError { message: "Self-update requires a published Blood build of goshazam" },
+        _ => fail InputError { message: "Choose a command with goshazam --help" },
+    }
+}
+
+priv fn error_message(error: shazam.Error) -> str {
+    match error {
+        .InvalidAudio => "invalid audio input",
+        .InvalidLimits => "invalid request limits",
+        .InvalidSignature => "invalid Shazam signature",
+        .Checksum => "invalid Shazam signature checksum",
+        .InvalidRequest { message } | .NotFound { message } | .DecodeAudio { message }
+            | .Transport { message } | .InvalidJson { message } => message.clone(),
+        .Http { status, .. } => "Shazam returned HTTP $status",
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let mode = cli_command_kit.mode_from_env()
+    let help = cli_command_kit.HelpOptions { width: cli_command_kit.terminal_width() }
+    let args = std.os.args()
+    if args.is_empty() { args.push("--help") }
+    if args.len() == 1 && args[0] == "-v" { args[0] = "--version" }
+    let response = try {
+        let setup = app()?
+        match move cli_command_kit.parse(setup, move args, mode, help) {
+            .Print { response } => response,
+            .Domain { matches } => {
+                let output = run(matches)?
+                // The response can be machine data. Preserve it through to the output stream.
+                std.sys.Stdio.write_out_no_sigpipe(output)?
+                return 0
+            },
+            .InstallSkill { .. } => cli_command_kit.failure(mode, "no agent skill is configured"),
+        }
+    } catch {
+        InputError { message } | cli_command_kit.SetupError { message } => cli_command_kit.failure(mode, message),
+        std.sys.IoError { kind, .. } => cli_command_kit.failure(mode, kind.message()),
+        std.json.Bad { at, expected, .. } => cli_command_kit.failure(mode, "invalid JSON at byte $at: expected $expected"),
+        error => cli_command_kit.failure(mode, error_message(error)),
+    }
+    cli_command_kit.write(response) ?? 1
+}

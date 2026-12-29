@@ -1,0 +1,25 @@
+Package {
+    name: "goshazam_cli"
+    version: "0.8.0"
+    toolchain: "0.0.25"
+    entry: "goshazam_cli.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    grants: [Grant { via: ["shazam", "audio"], caps: [.Fs] }]
+    deps: [
+        Dep {
+            name: "cli_command_kit"
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "2b086ad0a85a9c13f0a288960de8f97736064b8c" }
+            caps: [.Env, .Fs, .Process, .Stdio]
+        },
+        Dep {
+            name: "cli_deps"
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "08ecc15e701145c74fd4e90895456f64a3077cc6" }
+            caps: [.Env, .Fs, .Process]
+        },
+        Dep {
+            name: "shazam"
+            source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git", rev: "8bf2f59a3b9c6981b680f2e71d4cf793b6e673f1" }
+            caps: [.Clock, .Env, .Fs, .Process, .Random]
+        },
+    ]
+}

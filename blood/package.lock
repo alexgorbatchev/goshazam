@@ -1,0 +1,58 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "audio"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:4f3f7fd646db03107a77a6c377e2aa68e42aea01eae05ee99f66c11599e8baa2"
+      path: "pkg/audio"
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "cli_command_kit"
+      url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git"
+      version: "0.1.0"
+      commit: "2b086ad0a85a9c13f0a288960de8f97736064b8c"
+      hash: "blake3:0cb047444b51e49b046d122eb32b0bfba0864769d54bd069e697b8c80191c04b"
+      caps: [.Env, .Fs, .Process, .Stdio]
+    }
+    LockedDep {
+      name: "cli_deps"
+      url: "https://github.com/alexgorbatchev/cli-deps-blood.git"
+      version: "0.1.0"
+      commit: "08ecc15e701145c74fd4e90895456f64a3077cc6"
+      hash: "blake3:fc8855bafe21e1ab78185896253970252a72c0fef486491923852fc5158f9327"
+      deps: ["tar", "zip"]
+      caps: [.Env, .Fs, .Process]
+    }
+    LockedDep {
+      name: "shazam"
+      url: "https://github.com/alexgorbatchev/shazam-blood.git"
+      version: "0.1.0"
+      commit: "8bf2f59a3b9c6981b680f2e71d4cf793b6e673f1"
+      hash: "blake3:efb8bf17856cd81eee9ac79174f26b707a82400a250c70ca3a61b37863b5f877"
+      deps: ["audio"]
+      caps: [.Clock, .Env, .Fs, .Process, .Random]
+    }
+    LockedDep {
+      name: "tar"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:0793dff2a856bc2dfbad3e01cb8819d193375964300d2e648b3b76d31800b588"
+      path: "pkg/tar"
+    }
+    LockedDep {
+      name: "zip"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:951c1133ef0bbb5eb0bc53469f510a1b6b005c0ef0e2cbe7f255a96318cc5caa"
+      path: "pkg/zip"
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+"""Exercise both installed CLI entrypoints using generated audio and loopback HTTP."""
+
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import wave
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlsplit
+
+
+class Handler(BaseHTTPRequestHandler):
+    requests = []
+
+    def log_message(self, *_):
+        pass
+
+    def respond(self, body):
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        Handler.requests.append((self.path, self.headers["Accept-Language"], payload))
+        self.respond(
+            {
+                "matches": [{}],
+                "track": {"key": "42", "title": "Generated", "subtitle": "Fixture"},
+                "opaque": 9007199254740993,
+            }
+        )
+
+    def do_GET(self):
+        Handler.requests.append((self.path, self.headers["Accept-Language"], None))
+        self.respond({"tracks": [{"key": "42", "title": "Generated", "subtitle": "Fixture"}]})
+
+
+def fixture_wav(path, count):
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        samples = (int(8000 * math.sin(2 * math.pi * 440 * i / 16000)) for i in range(count))
+        wav.writeframes(b"".join(struct.pack("<h", sample) for sample in samples))
+
+
+def run(binary, *args, env):
+    return subprocess.run([binary, *args], env=env, text=True, capture_output=True, timeout=20)
+
+
+def ok(binary, *args, env):
+    reply = run(binary, *args, env=env)
+    assert reply.returncode == 0, reply.stderr
+    assert not reply.stderr, reply.stderr
+    return reply.stdout
+
+
+def check_network(blood, audio, base, path, env):
+    # Keep the executable's actual curl arguments, redirecting only the expected service
+    # domains to the local fixture. The wrapper rejects every other origin.
+    real_curl = shutil.which("curl")
+    assert real_curl
+    shim = path / "curl"
+    shim.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "from urllib.parse import urlsplit\n"
+        "args = sys.argv[1:]\n"
+        "i = args.index('--url') + 1\n"
+        "url = urlsplit(args[i])\n"
+        "assert url.scheme == 'https' and url.netloc in ('amp.shazam.com', 'cdn.shazam.com')\n"
+        f"args[i] = {base!r} + url.path + ('?' + url.query if url.query else '')\n"
+        f"os.execv({real_curl!r}, [{real_curl!r}, '--disable', '--noproxy', '*', *args])\n"
+    )
+    shim.chmod(0o700)
+    local = dict(env, PATH=f"{path}{os.pathsep}{env['PATH']}")
+    recognition = json.loads(ok(blood, "--country", "US", "recognize", str(audio),
+                                "--language", "en-GB", "--json", env=local))
+    assert recognition["opaque"] == 9007199254740993
+    assert recognition["track"]["title"] == "Generated"
+    request_path, language, payload = Handler.requests[-1]
+    assert urlsplit(request_path).path.startswith("/discovery/v5/en-GB/US/"), request_path
+    assert language == "en-GB"
+    assert payload["signature"]["samplems"] == 1000
+    assert payload["signature"]["uri"].startswith("data:audio/vnd.shazam.sig;base64,")
+    assert "Matches:     1" in ok(blood, "recognize", str(audio), env=local)
+    assert "1. Generated - Fixture (Key: 42)" in ok(blood, "related", "42", env=local)
+    related = json.loads(ok(blood, "related", "42", "--json", env=local))
+    assert related["tracks"][0]["key"] == "42"
+    assert "track-similarities-id-42" in Handler.requests[-1][0]
+
+
+def main():
+    go, blood = [str(Path(arg).resolve()) for arg in sys.argv[1:]]
+    env = dict(os.environ, AGENT="0")
+    with tempfile.TemporaryDirectory(prefix="goshazam-cli-") as temp:
+        path = Path(temp)
+        audio = path / "generated tone.wav"
+        fixture_wav(audio, 16000)
+        go_signature = json.loads(ok(go, "signature", "--json", str(audio), env=env))
+        blood_signature = json.loads(ok(blood, "signature", "--json", str(audio), env=env))
+        assert go_signature == blood_signature
+        assert ok(blood, "--json=false", "signature", str(audio), env=env).strip() == go_signature["uri"]
+        assert ok(blood, "--version", env=env) == ok(go, "--version", env=env)
+        assert ok(blood, "-v", env=env) == ok(go, "-v", env=env)
+        assert "signature" in ok(blood, "completion", "bash", env=env)
+        agent = dict(env, AGENT="1")
+        assert "subcommands:" in ok(blood, "--help", env=agent)
+        assert "Global Options:" in ok(blood, "help", "signature", env=env)
+        refusal = run(blood, "related", "abc", env=env)
+        assert refusal.returncode != 0 and "invalid track ID" in refusal.stderr
+        absent = run(blood, "signature", str(path / "missing.wav"), env=env)
+        assert absent.returncode != 0 and not absent.stdout and "missing.wav" in absent.stderr
+        upgrade = run(blood, "self-update", env=env)
+        assert upgrade.returncode != 0 and "requires a published Blood build" in upgrade.stderr
+        # A sub-window input must exit before attempting an HTTP call.
+        short = path / "short.wav"
+        fixture_wav(short, 64)
+        assert "No matches found." in ok(blood, "recognize", str(short), env=env)
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                check_network(blood, audio, f"http://127.0.0.1:{server.server_port}", path, env)
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+if __name__ == "__main__":
+    main()

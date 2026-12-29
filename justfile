@@ -19,6 +19,10 @@ lint:
 tidy:
     go mod tidy -diff
 
+# Run the Blood port's recipes
+blood *args:
+    just --justfile blood/justfile {{ args }}
+
 # Build CLI or library examples
 build:
     mkdir -p bin

@@ -206,6 +206,8 @@ client := goshazam.New(
 
 ## `goshazam` CLI
 
+The [Blood port](blood/README.md) builds independently with `just blood build`.
+
 `goshazam` is a command-line tool supporting song recognition, signature extraction, track lookups, and automatic self-updates:
 
 ```bash
