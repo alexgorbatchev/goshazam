@@ -2,7 +2,7 @@
 
 A port of the goshazam command line to Blood: recognize audio from a local file, generate a Shazam signature offline, or find related tracks by ID. Commands, flags, help, shell completion, output, diagnostics and exit codes follow the Go binary.
 
-Build with Blood 0.0.26 and just. Audio other than PCM WAV needs FFmpeg on PATH. Recognition and related tracks use curl. The comparison tests also need Go, Python 3 and FFmpeg.
+Build with Blood 0.0.28 and just. Audio other than PCM WAV needs FFmpeg on PATH. Recognition and related tracks use curl. The comparison tests also need Go, Python 3 and FFmpeg.
 
 ```sh
 just blood setup

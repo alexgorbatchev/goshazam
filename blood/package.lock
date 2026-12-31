@@ -4,17 +4,17 @@ Lock {
       name: "audio"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:29300753598b7b2ed59578eaa5fb46863b027a5ff465fd2a8732e2ff4b8557e7"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:1ab8e3a438d4491e9dbdc2dcefb51cd262143647378396bf605e09bb9cb001a1"
       path: "pkg/audio"
     }
     LockedDep {
       name: "cli_deps"
       url: "https://github.com/alexgorbatchev/cli-deps-blood.git"
       version: "0.1.0"
-      commit: "6c5a29b5164c4ff52be1ebdbeb4dac442b7b41f0"
-      hash: "blake3:7e4c8c12f7208d56c6e6635bed63d5193cc6914aa8caed11d5b747d20fb9a62b"
+      commit: "92bccec0703c0c70e51d9f19a92a3fce6ff4346d"
+      hash: "blake3:9bc7b00618a65be04d3f3b646ff997305fc307857841749896425d7214587b48"
       deps: ["tar", "zip"]
       caps: [.Env, .Fs, .Process]
       allow_ffi: true
@@ -23,8 +23,8 @@ Lock {
       name: "shazam"
       url: "https://github.com/alexgorbatchev/shazam-blood.git"
       version: "0.1.0"
-      commit: "88768b2ea529b1008a1b143c3358363ef822463c"
-      hash: "blake3:7e293ff16bbb588d854ab36b69ee78b166b3c3c1f0bbf71801f937298c47efca"
+      commit: "468f2a4dd50fa04a8824ddb2d05f1d62640006da"
+      hash: "blake3:fea66b31b9b959f8a7420da6b0bf7f857192a11b9cc43fcb61f62ba1c7715c11"
       deps: ["audio"]
       caps: [.Clock, .Env, .Fs, .Process, .Random]
     }
@@ -32,18 +32,18 @@ Lock {
       name: "tar"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:a85c818407c944babcf4cbf56340ed6e3ad4ca769e69e616576237f8dc7504dc"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:185f5ca0d65958ea15a82a1d455f2139731c87d75ad0ab2afc330c512b15ba69"
       path: "pkg/tar"
     }
     LockedDep {
       name: "zip"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:da21d178ce2e4195d2d4568cb9867641c9646468cedfbefe612eede4fe2fe3e1"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:64d42358a22ace51485ad7600cbffc929f3d185be9307c1bd0fd4d7ec02cc311"
       path: "pkg/zip"
     }
   ]

@@ -1,19 +1,19 @@
 Package {
     name: "goshazam_cli"
     version: "0.8.0"
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     entry: "goshazam_cli.main"
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep {
             name: "cli_deps"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "6c5a29b5164c4ff52be1ebdbeb4dac442b7b41f0" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "92bccec0703c0c70e51d9f19a92a3fce6ff4346d" }
             caps: [.Env, .Fs, .Process]
             allow_ffi: true
         },
         Dep {
             name: "shazam"
-            source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git", rev: "88768b2ea529b1008a1b143c3358363ef822463c" }
+            source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git", rev: "468f2a4dd50fa04a8824ddb2d05f1d62640006da" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]
         },
     ]
