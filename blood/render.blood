@@ -1,70 +1,52 @@
 namespace goshazam_cli
 
-@derive(std.Json)
-priv struct SignatureJson {
-    uri: str,
-    sample_rate_hz: u32,
-    number_samples: u32,
-    peaks: u64,
+priv const NO_CONTENT: str = "shazam API returned no content (HTTP 204)"
+
+priv fn field_text(node: std.json.DocNode, key: str) -> str {
+    if node.get(key) is .Some(value) { return value.as_str() ?? "" }
+    ""
 }
 
-priv fn signature_text(signature: shazam.Signature, json: bool) -> str fails { shazam.Error } {
-    let uri = signature.to_uri()?
-    if !json { return "$uri\n" }
-    let content = std.json.encode_pretty(SignatureJson {
-        uri,
-        sample_rate_hz: signature.sample_rate,
-        number_samples: signature.number_samples,
-        peaks: signature.total_peaks(),
-    })
-    "$content\n"
-}
-
-priv fn recognition_text(response: shazam.Response, json: bool) -> str fails { shazam.Error, std.json.Bad } {
-    if json { return pretty(response.json, "{\"matches\":[],\"track\":null}")? }
-    let doc = response.document()?
-    if doc.is_empty() { return "No matches found.\n" }
-    let matches = doc.root().get("matches")
-    let count = if matches is .Some(items) && items.is_array() { items.len() } else { 0u64 }
+/// `recognition` is the re-encoded response model, so absent fields are empty.
+priv fn recognition_text(recognition: str, json: bool) -> str fails { Failure } {
+    if json { return indented(recognition) }
+    let doc = try { std.json.Doc.parse(recognition)? } catch {
+        std.json.Bad { .. } => fail Failure { message: "failed to decode JSON response" },
+    }
+    let root = doc.root()
+    let count = if root.get("matches") is .Some(matches) { matches.len() } else { 0u64 }
+    let .Some(track) = root.get("track") else { return "No matches found.\n" }
     if count == 0 { return "No matches found.\n" }
-    let .Some(track) = shazam.recognition_track(doc) else { return "No matches found.\n" }
-    let text = "Track:       ${track.title}\nArtist:      ${track.subtitle}\nShazam Key:  ${track.key}\n"
-    append_present(mut text, "Cover Art:   ", track.photo_url)
-    append_present(mut text, "Apple Music: ", track.apple_music_url)
-    append_present(mut text, "Spotify:     ", track.spotify_url)
-    append_present(mut text, "YouTube:     ", track.youtube_link)
+    let text = "Track:       ${field_text(track, "title")}\nArtist:      ${field_text(track, "subtitle")}\nShazam Key:  ${field_text(track, "key")}\n"
+    for (label, key) in [("Cover Art:   ", "photo_url"), ("Apple Music: ", "apple_music_url"),
+        ("Spotify:     ", "spotify_url"), ("YouTube:     ", "youtube_link")] {
+        let value = field_text(track, key)
+        if !value.is_empty() { text.push("${label}$value\n") }
+    }
     text.push("Matches:     $count\n")
     move text
 }
 
-priv fn append_present(mut text: str, label: str, value: str) {
-    if !value.is_empty() { text.push("${label}$value\n") }
-}
-
-priv fn related_text(response: shazam.Response, json: bool) -> str fails { shazam.Error, std.json.Bad } {
-    if json { return pretty(response.json, "{\"tracks\":[]}")? }
-    let doc = response.document()?
-    if doc.is_empty() { return "No related tracks found.\n" }
+priv fn related_text(related: str, json: bool) -> str fails { Failure } {
+    if json { return indented(related) }
+    let doc = try { std.json.Doc.parse(related)? } catch {
+        std.json.Bad { .. } => fail Failure { message: "failed to decode JSON response" },
+    }
     let .Some(tracks) = doc.root().get("tracks") else { return "No related tracks found.\n" }
     if !tracks.is_array() || tracks.len() == 0 { return "No related tracks found.\n" }
     let text = "Found ${tracks.len()} related tracks:\n"
     for index in 0u64..tracks.len() {
         if tracks.at(index) is .Some(track) && track.is_object() {
-            let title = node_text(track, "title")
-            let subtitle = node_text(track, "subtitle")
-            let key = node_text(track, "key")
+            let title = field_text(track, "title")
+            let subtitle = field_text(track, "subtitle")
+            let key = field_text(track, "key")
             text.push("${index + 1}. $title - $subtitle (Key: $key)\n")
         }
     }
     move text
 }
 
-priv fn node_text(node: std.json.DocNode, key: str) -> str {
-    if node.get(key) is .Some(value) { return value.as_str() ?? "" }
-    ""
-}
-
-priv fn pretty(raw: str, fallback: str) -> str fails { std.json.Bad } {
-    let formatted = std.json.format_pretty(if raw.is_empty() { fallback } else { raw })?
-    "${formatted.trim_end()}\n"
+/// The signature document; Go writes its map keys in sorted order.
+priv fn signature_document(uri: str, rate: u32, samples: u32, peaks: u64) -> str {
+    indented("{\"number_samples\":$samples,\"peaks\":$peaks,\"sample_rate_hz\":$rate,\"uri\":${quoted(uri)}}")
 }

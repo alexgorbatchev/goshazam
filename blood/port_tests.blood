@@ -1,0 +1,45 @@
+namespace goshazam_cli
+
+test "flags parse as pflag does" {
+    let parsed = parse_flags(all_flags(ROOT, true), ["--country=US", "a", "-hv", "--json", "--", "--proxy"])?
+    assert value_or(parsed, "country", "GB") == "US"
+    assert value_or(parsed, "help", "false") == "true"
+    assert value_or(parsed, "version", "false") == "true"
+    assert parsed.args == ["a", "--proxy"]
+    let message = try { let _ = parse_flags(all_flags(ROOT, true), ["-hx"])?; "" } catch { FlagError { message } => message }
+    assert message == "unknown shorthand flag: 'x' in -x"
+}
+
+test "commands resolve and suggest as cobra does" {
+    assert find_command(["--json", "self-update"], false).command == UPGRADE
+    assert find_command(["--country", "recognize"], false).command == ROOT
+    assert find_command(["completion", "zsh"], false).command == ZSH
+    assert suggestions("recogniz") == "\n\nDid you mean this?\n\trecognize\n"
+    assert suggestions("self-updat") == ""
+}
+
+test "typed decoding keeps Go field order, omissions and derived fields" {
+    let body = "{\"track\":{\"KEY\":\"7\",\"title\":\"<a>\",\"hub\":{\"providers\":[{\"actions\":[{\"uri\":\"spotify:search:x\"}]}]}},\"retryms\":0,\"tagid\":\"\",\"dropped\":1}"
+    assert decode_body(body, true)? == "{\"retryms\":0,\"track\":{\"key\":\"7\",\"title\":\"\\u003ca\\u003e\",\"shazam_url\":\"https://www.shazam.com/track/7\",\"spotify_uri_query\":\"x\",\"spotify_uri\":\"spotify:search:x\",\"share\":{},\"hub\":{\"providers\":[{\"actions\":[{\"uri\":\"spotify:search:x\"}]}]}}}"
+}
+
+test "map decoding sorts keys and keeps integers exact" {
+    assert decode_body("{\"b\":9007199254740993,\"a\":1.50e0,\"b\":9007199254740993}", false)? == "{\"a\":1.5,\"b\":9007199254740993}"
+    assert go_float(0.00001f64) == "0.00001"
+    assert go_float(1e21f64) == "1e+21"
+    assert go_float(-2.5e-9f64) == "-2.5e-9"
+    assert syntax_error("{\"a\" 1}").is_some()
+    assert syntax_error("[1,{}]").is_none()
+}
+
+test "Apple Music links keep only the track identifier" {
+    assert clean_query_url("https://music.apple.com/a?uo=4&i=9#f") == "https://music.apple.com/a?i=9#f"
+    assert clean_query_url("https://music.apple.com/a?uo=4") == "https://music.apple.com/a"
+    assert clean_query_url("https://music.apple.com/a") == "https://music.apple.com/a"
+}
+
+test "track identifiers follow strconv.ParseInt" {
+    assert parse_track_id("+007")? == 7
+    let message = try { let _ = parse_track_id("9223372036854775808")?; "" } catch { Failure { message } => message }
+    assert message.ends_with("value out of range")
+}

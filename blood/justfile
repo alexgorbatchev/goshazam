@@ -17,7 +17,9 @@ test:
     just --justfile ../justfile build
     mkdir -p ../bin
     blood --frozen build -o ../bin/goshazam-blood
-    python3 tests/cli.py ../bin/goshazam ../bin/goshazam-blood
+    python3 tests/argv.py ../bin/goshazam ../bin/goshazam-blood
+    python3 tests/parity.py ../bin/goshazam-blood
+    python3 tests/cancellation.py ../bin/goshazam-blood
 
 check:
     blood --frozen check

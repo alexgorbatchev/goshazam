@@ -1,0 +1,173 @@
+namespace goshazam_cli
+
+// The Go binary's decoding: PCM WAV natively, everything else through FFmpeg on PATH.
+
+priv struct Failure { message: str }
+
+@derive(Copy)
+priv struct Interrupted {}
+
+priv fn sample_from_bytes(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8)
+}
+
+priv fn word(bytes: [u8], at: u64) -> u32 {
+    sample_from_bytes(bytes, at) | (sample_from_bytes(bytes, at + 2) << 16)
+}
+
+priv fn signed16(value: u32) -> i16 {
+    let wide = (value & 65535).to_i64()
+    (if wide >= 32768 { wide - 65536 } else { wide }).to_i16()
+}
+
+priv fn tag_is(bytes: [u8], at: u64, tag: str) -> bool {
+    for index in 0u64..4 {
+        if bytes[at + index] != tag.byte(index) { return false }
+    }
+    true
+}
+
+priv struct Wave {
+    samples: Vec<i16>
+    rate: u64
+    channels: u64
+}
+
+/// `.None` for anything Go's decoder rejects, which then goes to FFmpeg.
+priv fn decode_wave(bytes: [u8]) -> Option<Wave> {
+    let total: u64 = bytes.len
+    if total < 12 || !tag_is(bytes, 0, "RIFF") || !tag_is(bytes, 8, "WAVE") { return .None }
+    let format = 0u32
+    let channels = 0u64
+    let rate = 0u64
+    let bits = 0u32
+    let data_at = 0u64
+    let data_len = 0u64
+    let has_data = false
+    let at = 12u64
+    while at + 8 <= total {
+        let size = word(bytes, at + 4).to_u64()
+        let body = at + 8
+        let whole = size <= total - body
+        if tag_is(bytes, at, "fmt ") {
+            if size < 16 || !whole { return .None }
+            format = sample_from_bytes(bytes, body)
+            channels = sample_from_bytes(bytes, body + 2).to_u64()
+            rate = word(bytes, body + 4).to_u64()
+            bits = sample_from_bytes(bytes, body + 14)
+        } else if tag_is(bytes, at, "data") {
+            if !whole { return .None }
+            data_at = body
+            data_len = size
+            has_data = true
+        } else if !whole {
+            break
+        }
+        at = body + size + (size & 1)
+    }
+    if !has_data || channels == 0 || rate == 0 { return .None }
+    let width = bits.to_u64() / 8
+    let supported = (format == 1 && (bits == 8 || bits == 16 || bits == 24 || bits == 32))
+        || (format == 3 && bits == 32)
+    if !supported { return .None }
+    let count = data_len / width
+    let samples: Vec<i16> = Vec.with_capacity(count)
+    for index in 0u64..count {
+        let start = data_at + index * width
+        let sample: i16 = if format == 3 {
+            let value = std.f32.from_bits(word(bytes, start))
+            let clamped = if value > 1.0f32 { 1.0f32 } else if value < -1.0f32 { -1.0f32 } else { value }
+            if clamped == clamped { std.f32.to_i16(clamped * 32767.0f32) } else { 0i16 }
+        } else if bits == 16 {
+            signed16(sample_from_bytes(bytes, start))
+        } else if bits == 8 {
+            ((bytes[start].to_i64() - 128) * 256).to_i16()
+        } else {
+            signed16(sample_from_bytes(bytes, start + width - 2))
+        }
+        samples.push(sample)
+    }
+    .Some(Wave { samples: move samples, rate, channels })
+}
+
+/// Go's `Segment.Normalize`: average to mono, then linear resampling to 16 kHz.
+priv fn normalize(move wave: Wave) -> Vec<i16> {
+    let channels = wave.channels
+    let rate = wave.rate
+    let mono: Vec<i16> = []
+    if channels == 1 {
+        mono = wave.samples.clone()
+    } else {
+        for frame in 0u64..wave.samples.len() / channels {
+            let sum = 0i64
+            for channel in 0u64..channels { sum += wave.samples[frame * channels + channel].to_i64() }
+            mono.push((sum / channels.to_i64()).to_i16())
+        }
+    }
+    if rate == 16000 || mono.is_empty() { return move mono }
+    let ratio = rate.to_f64() / 16000.0f64
+    let count = std.f64.floor(mono.len().to_f64() / ratio).to_u64()
+    let out: Vec<i16> = Vec.with_capacity(count)
+    for index in 0u64..count {
+        let position = index.to_f64() * ratio
+        let first = position.to_u64()
+        let second = std.num.min(first + 1, mono.len() - 1)
+        let part = std.f64.fma(index.to_f64(), ratio, -first.to_f64())
+        let left = mono[first].to_f64()
+        let right = mono[second].to_f64()
+        // Go fuses both multiply-adds on arm64, so neither product is rounded on its own.
+        out.push(std.f64.to_i16(std.f64.fma(part, right - left, left)))
+    }
+    move out
+}
+
+/// Go's text for the errno values that opening an input file can produce.
+priv fn os_reason(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "no such file or directory",
+        .Denied => "permission denied",
+        .NotDir => "not a directory",
+        other => std.text.ascii_lower_str(other.message()),
+    }
+}
+
+priv fn wave_header(path: str) -> bool needs { std.sys.Fs } fails { Failure } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch {
+        std.sys.IoError { kind, .. } => fail Failure { message: "opening audio file: open $path: ${os_reason(kind)}" },
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let head = try { std.sys.Fs.read_exact_at(fd, 0, 12)? } catch { std.sys.IoError { .. } => return false }
+    tag_is(head.view_of(), 0, "RIFF") && tag_is(head.view_of(), 8, "WAVE")
+}
+
+priv fn decode_audio(path: str, cancel: std.tasks.CancelSource) -> Vec<i16>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure, Interrupted } {
+    if wave_header(path)? {
+        let bytes = try { std.sys.Fs.read(path)? } catch {
+            std.sys.IoError { kind, .. } => fail Failure { message: "opening audio file: read $path: ${os_reason(kind)}" },
+        }
+        if decode_wave(bytes.view_of()) is .Some(wave) { return normalize(move wave) }
+    }
+    let .Some(ffmpeg) = std.sys.which("ffmpeg", .BinaryOnly) else {
+        fail Failure { message: "ffmpeg executable not found in PATH; install ffmpeg to decode MP3, OGG, FLAC, AAC, and other formats" }
+    }
+    let cmd = std.sys.command(ffmpeg)
+    cmd.args = ["-v", "error", "-i", path.clone(), "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", "16000", "-"]
+    let empty: Vec<u8> = []
+    let output = try { capture(cmd, empty.view_of(), cancel)? } catch {
+        std.sys.IoError { kind, .. } => fail Failure { message: "ffmpeg conversion failed: ${os_reason(kind)} (stderr: )" },
+        _ => ?,
+    }
+    if output.status != "" {
+        fail Failure { message: "ffmpeg conversion failed: ${output.status} (stderr: ${std.text.from_utf8_lossy(output.stderr.view_of())})" }
+    }
+    let count: u64 = output.stdout.len()
+    if count % 2 != 0 {
+        fail Failure { message: "invalid PCM data: byte length $count is not a multiple of 2" }
+    }
+    let samples: Vec<i16> = Vec.with_capacity(count / 2)
+    for index in 0u64..count / 2 {
+        samples.push(signed16(sample_from_bytes(output.stdout.view_of(), index * 2)))
+    }
+    move samples
+}

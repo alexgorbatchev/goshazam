@@ -6,18 +6,8 @@ Package {
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep {
-            name: "cli_command_kit"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "a72e5650d0bec42c43b2b09f677a3fad62390b9b" }
-            caps: [.Env, .Fs, .Process, .Stdio]
-        },
-        Dep {
-            name: "cli_deps"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "6270b8e7bbba5d5b724229c36829f9bff1c90d17" }
-            caps: [.Env, .Fs, .Process]
-        },
-        Dep {
             name: "shazam"
-            source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git", rev: "a64dcfc7a086d8ffe9286288f8313fff6f495d65" }
+            source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git", rev: "88768b2ea529b1008a1b143c3358363ef822463c" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]
         },
     ]

@@ -1,0 +1,404 @@
+namespace goshazam_cli
+
+// The Go binary decodes responses into typed models and encodes those again. This
+// reproduces the resulting field order, omissions and derived fields.
+
+priv struct DecodeFailure { message: str }
+
+/// Fields in Go declaration order as `name:kind`. Kinds: s string, S *string, i int,
+/// I *int, f float64, b bool, T struct, P *struct, A []struct, L []string,
+/// M map[string]string, D map[string]any.
+priv fn schema(name: str) -> str {
+    match name {
+        "ResponseTrack" => "tagid:s retryms:I location:PLocationModel matches:AMatchModel timestamp:I timezone:S track:PTrackInfo",
+        "LocationModel" => "accuracy:f",
+        "MatchModel" => "id:s offset:f timeskew:f frequencyskew:f channel:S",
+        "TrackInfo" => "key:s title:s subtitle:s artist_id:s shazam_url:s photo_url:s spotify_uri_query:s apple_music_url:s ringtone:s spotify_url:s spotify_uri:s youtube_link:s sections:ATrackSection images:M share:TShareModel hub:THubModel artists:ATrackArtist isrc:s genres:M url:s type:s layout:s",
+        "ShareModel" => "subject:s text:s href:s image:s twitter:s html:s avatar:s snapchat:s",
+        "ActionModel" => "name:s type:s id:S uri:S share:PShareModel",
+        "HubOption" => "caption:s actions:AActionModel beacondata:D image:s type:s listcaption:s providername:s",
+        "HubProvider" => "caption:s images:M actions:AActionModel type:s",
+        "HubModel" => "type:s image:s actions:AActionModel options:AHubOption providers:AHubProvider explicit:b displayname:s",
+        "TrackSection" => "type:s tabname:s metapages:ASongMetaPages metadata:ASongMetadata youtubeurl:s text:L footer:s beacondata:PBeaconDataLyricsSection id:s name:s verified:b avatar:s actions:AActionModel toptracks:PTopTracksModel url:s",
+        "SongMetaPages" => "image:s caption:s",
+        "SongMetadata" => "title:s text:s",
+        "BeaconDataLyricsSection" => "lyricsid:s providername:s commontrackid:s",
+        "TopTracksModel" => "url:s",
+        "TrackArtist" => "id:s adamid:s",
+        _ => "",
+    }
+}
+
+priv fn json_string(mut out: str, text: str) {
+    out.push("\"")
+    for char in text.chars() {
+        let code: u32 = char
+        if code == 34 { out.push("\\\"") }
+        else if code == 92 { out.push("\\\\") }
+        else if code == 10 { out.push("\\n") }
+        else if code == 13 { out.push("\\r") }
+        else if code == 9 { out.push("\\t") }
+        else if code == 8 { out.push("\\b") }
+        else if code == 12 { out.push("\\f") }
+        else if code < 32 || code == 60 || code == 62 || code == 38 || code == 8232 || code == 8233 {
+            out.push("\\u")
+            for shift in [12u64, 8, 4, 0] { out.push(hex_digit((code.to_u64() >> shift) & 15)) }
+        } else {
+            std.text.push_char(mut out, char)
+        }
+    }
+    out.push("\"")
+}
+
+priv fn quoted(text: str) -> str {
+    let out = ""
+    json_string(mut out, text)
+    move out
+}
+
+/// Go's float64 encoding: shortest digits, exponent form only outside 1e-6..1e21.
+priv fn go_float(value: f64) -> str {
+    let text = ""
+    std.text.push_f64_shortest_compact(mut text, value)
+    let cut = try { text.find("e")? } catch { NotFound => return move text }
+    let mantissa = text[0..cut].clone()
+    let negative = text[cut + 1..text.len()].starts_with("-")
+    let power = text[cut + (if negative { 2u64 } else { 1u64 })..text.len()].clone()
+    if power.starts_with("+") { power = after(power, 1) }
+    let exponent = 0u64
+    for index in 0u64..power.len() { exponent = exponent * 10 + (power.byte(index) - 48).to_u64() }
+    let sign = if mantissa.starts_with("-") { "-" } else { "" }
+    let digits = mantissa.replace("-", "").replace(".", "")
+    if negative && exponent <= 6 {
+        let out = "${sign}0."
+        for _ in 1u64..exponent { out.push("0") }
+        out.push(digits)
+        return move out
+    }
+    if !negative && exponent < 21 {
+        let out = "${sign}${digits}"
+        for _ in digits.len()..exponent + 1 { out.push("0") }
+        return move out
+    }
+    "${mantissa}e${if negative { "-" } else { "+" }}$exponent"
+}
+
+priv fn json_kind(node: std.json.DocNode) -> str {
+    if node.is_str() { return "string" }
+    if node.is_bool() { return "bool" }
+    if node.is_array() { return "array" }
+    if node.is_object() { return "object" }
+    "number"
+}
+
+priv fn raw_text(node: std.json.DocNode) -> str {
+    std.text.from_utf8_lossy(node.raw_bytes())
+}
+
+priv fn mismatch(node: std.json.DocNode, at: str, wanted: str) -> DecodeFailure {
+    // Go names the literal only when a number does not fit a numeric field, and reports
+    // `TrackInfo` under the alias its custom decoder uses.
+    let found = if node.is_number() && wanted == "int" { "number ${raw_text(node)}" } else { json_kind(node) }
+    let shown = at.replace("TrackInfo.", "Alias.")
+    DecodeFailure { message: "json: cannot unmarshal $found into Go struct field $shown of type $wanted" }
+}
+
+priv fn is_integer(text: str) -> bool {
+    !text.contains(".") && !text.contains("e") && !text.contains("E")
+}
+
+/// Sorted keys of an object; a repeated key keeps its last value.
+priv fn sorted_keys(node: std.json.DocNode) -> Vec<str> {
+    let keys: Vec<str> = []
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let key = field.key_str()
+        if !keys.contains(key) { keys.push(move key) }
+    }
+    keys.sort()
+    move keys
+}
+
+priv fn zero_value(kind: str) -> str {
+    if kind == "L" { return "\"\"" }
+    "{}"
+}
+
+/// Encodes one value as its Go field would; an empty result means the field is omitted.
+priv fn typed_value(node: std.json.DocNode, kind: str, at: str) -> str fails { DecodeFailure } {
+    if node.is_null() { return "" }
+    let code = kind[0..1].clone()
+    let shape = kind[1..kind.len()].clone()
+    match code {
+        "s" | "S" => {
+            let .Some(text) = node.as_str() else { fail mismatch(node, at, "string") }
+            if code == "s" && text.is_empty() { return "" }
+            quoted(text)
+        },
+        "i" | "I" => {
+            let text = raw_text(node)
+            if !node.is_number() || !is_integer(text) || node.as_i64().is_none() { fail mismatch(node, at, "int") }
+            if code == "i" && (text == "0" || text == "-0") { return "" }
+            move text
+        },
+        "f" => {
+            let .Some(number) = node.as_f64() else { fail mismatch(node, at, "float64") }
+            if number == 0.0f64 { return "" }
+            go_float(number)
+        },
+        "b" => {
+            let .Some(truth) = node.as_bool() else { fail mismatch(node, at, "bool") }
+            if truth { "true" } else { "" }
+        },
+        "T" | "P" => typed_struct(node, shape, at)?,
+        "A" | "L" => {
+            if !node.is_array() {
+                fail mismatch(node, at, if code == "A" { "[]models.$shape" } else { "[]string" })
+            }
+            let items: Vec<str> = []
+            for index in 0u64..node.len() {
+                if node.at(index) is .Some(element) {
+                    let item = if element.is_null() {
+                        zero_value(code)
+                    } else if code == "A" {
+                        typed_struct(element, shape, at)?
+                    } else {
+                        let .Some(text) = element.as_str() else { fail mismatch(element, at, "string") }
+                        quoted(text)
+                    }
+                    items.push(move item)
+                }
+            }
+            if items.is_empty() { return "" }
+            "[${std.text.join(items, ",")}]"
+        },
+        "M" => string_map(node, at)?,
+        _ => {
+            if !node.is_object() { fail mismatch(node, at, "map[string]interface {}") }
+            if node.len() == 0 { return "" }
+            any_value(node)
+        },
+    }
+}
+
+priv fn string_map(node: std.json.DocNode, at: str) -> str fails { DecodeFailure } {
+    if !node.is_object() { fail mismatch(node, at, "map[string]string") }
+    let members: Vec<str> = []
+    for key in sorted_keys(node) {
+        let value = "\"\""
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            if field.key_str() != key { continue }
+            if field.value.is_null() {
+                value = "\"\""
+            } else {
+                let .Some(text) = field.value.as_str() else { fail mismatch(field.value, at, "string") }
+                value = quoted(text)
+            }
+        }
+        members.push("${quoted(key)}:$value")
+    }
+    if members.is_empty() { return "" }
+    "{${std.text.join(members, ",")}}"
+}
+
+/// A `map[string]any` round trip: sorted keys and Go number spelling. Integers keep their
+/// digits, where Go would round those beyond 2^53.
+priv fn any_value(node: std.json.DocNode) -> str {
+    if node.is_null() { return "null" }
+    if node.as_bool() is .Some(truth) { return if truth { "true" } else { "false" } }
+    if node.as_str() is .Some(text) { return quoted(text) }
+    if node.is_number() {
+        let text = raw_text(node)
+        if is_integer(text) { return move text }
+        return go_float(node.as_f64() ?? 0.0f64)
+    }
+    if node.is_array() {
+        let items: Vec<str> = []
+        for index in 0u64..node.len() {
+            if node.at(index) is .Some(element) { items.push(any_value(element)) }
+        }
+        return "[${std.text.join(items, ",")}]"
+    }
+    let members: Vec<str> = []
+    for key in sorted_keys(node) {
+        let value = "null"
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            if field.key_str() == key { value = any_value(field.value) }
+        }
+        members.push("${quoted(key)}:$value")
+    }
+    "{${std.text.join(members, ",")}}"
+}
+
+priv fn typed_struct(node: std.json.DocNode, name: str, at: str) -> str fails { DecodeFailure } {
+    if !node.is_object() { fail mismatch(node, at, "models.$name") }
+    let specs = schema(name).split(" ")
+    let values: Map<str, str> = Map.new()
+    for spec in specs {
+        let cut = try { spec.find(":")? } catch { NotFound => spec.len() }
+        let key = spec[0..cut].clone()
+        let kind = after(spec, cut + 1)
+        let value = ""
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            if std.text.eq_ignore_ascii_case(field.key_str(), key) && !field.value.is_null() {
+                value = typed_value(field.value, kind, "$name.$key")?
+            }
+        }
+        if value.is_empty() && kind.starts_with("T") { value = "{}" }
+        if !value.is_empty() { values.insert(move key, move value) }
+    }
+    if name == "TrackInfo" { derive_track(mut values, object_text(specs, values))? }
+    object_text(specs, values)
+}
+
+priv fn object_text(specs: Vec<str>, values: Map<str, str>) -> str {
+    let members: Vec<str> = []
+    for spec in specs {
+        let cut = try { spec.find(":")? } catch { NotFound => spec.len() }
+        let key = spec[0..cut].clone()
+        if values.get_view(key) is .Some(value) { members.push("${quoted(key)}:$value") }
+    }
+    "{${std.text.join(members, ",")}}"
+}
+
+priv fn text_of(node: std.json.DocNode, key: str) -> str {
+    if node.get(key) is .Some(value) { return value.as_str() ?? "" }
+    ""
+}
+
+/// The URIs of every action in the array `key` of `node`.
+priv fn action_uris(node: std.json.DocNode, key: str) -> Vec<str> {
+    let uris: Vec<str> = []
+    if node.get(key) is .Some(actions) {
+        for index in 0u64..actions.len() {
+            if actions.at(index) is .Some(action) { uris.push(text_of(action, "uri")) }
+        }
+    }
+    move uris
+}
+
+priv fn put(mut values: Map<str, str>, key: str, value: str) {
+    if !value.is_empty() { values.insert(key.clone(), quoted(value)) }
+}
+
+/// `TrackInfo.UnmarshalJSON`'s convenience fields, computed from the decoded track.
+priv fn derive_track(mut values: Map<str, str>, decoded: str) fails { DecodeFailure } {
+    let doc = try { std.json.Doc.parse(decoded)? } catch {
+        std.json.Bad { .. } => fail DecodeFailure { message: "invalid track" },
+    }
+    let root = doc.root()
+    if !values.contains("artist_id") && root.get("artists") is .Some(artists) && artists.at(0) is .Some(first) {
+        put(mut values, "artist_id", text_of(first, "id"))
+    }
+    let key = text_of(root, "key")
+    if !values.contains("shazam_url") && !key.is_empty() {
+        put(mut values, "shazam_url", "https://www.shazam.com/track/$key")
+    }
+    if !values.contains("photo_url") && root.get("images") is .Some(images) {
+        let best = text_of(images, "coverarthq")
+        put(mut values, "photo_url", if best.is_empty() { text_of(images, "coverart") } else { best.clone() })
+    }
+    if root.get("hub") is .Some(hub) {
+        if !values.contains("apple_music_url") && hub.get("options") is .Some(options) {
+            for index in 0u64..options.len() {
+                if options.at(index) is .Some(option) {
+                    for uri in action_uris(option, "actions") {
+                        if uri.contains("music.apple.com") && !values.contains("apple_music_url") {
+                            put(mut values, "apple_music_url", clean_query_url(uri))
+                        }
+                    }
+                }
+            }
+        }
+        derive_ringtone(mut values, hub)
+        derive_spotify(mut values, hub)
+    }
+    if !values.contains("youtube_link") && root.get("sections") is .Some(sections) {
+        for index in 0u64..sections.len() {
+            if sections.at(index) is .Some(section)
+                && std.text.eq_ignore_ascii_case(text_of(section, "type"), "VIDEO")
+                && !values.contains("youtube_link") {
+                put(mut values, "youtube_link", text_of(section, "youtubeurl"))
+            }
+        }
+    }
+}
+
+priv fn derive_ringtone(mut values: Map<str, str>, hub: std.json.DocNode) {
+    let .Some(actions) = hub.get("actions") else { return }
+    for index in 0u64..actions.len() {
+        if actions.at(index) is .Some(action) {
+            let uri = text_of(action, "uri")
+            if !uri.is_empty() && (std.text.eq_ignore_ascii_case(text_of(action, "name"), "ringtone")
+                || std.text.eq_ignore_ascii_case(text_of(action, "type"), "ringtone") || uri.contains("m4r")) {
+                put(mut values, "ringtone", uri)
+                break
+            }
+        }
+    }
+    if !values.contains("ringtone") && actions.at(1) is .Some(second) {
+        put(mut values, "ringtone", text_of(second, "uri"))
+    }
+}
+
+priv fn derive_spotify(mut values: Map<str, str>, hub: std.json.DocNode) {
+    let .Some(providers) = hub.get("providers") else { return }
+    for index in 0u64..providers.len() {
+        if providers.at(index) is .Some(provider) {
+            for uri in action_uris(provider, "actions") {
+                if uri.starts_with("spotify:search:") {
+                    put(mut values, "spotify_uri", uri)
+                    let query = after(uri, 15)
+                    if query.is_empty() { let _ = values.remove("spotify_uri_query") }
+                    put(mut values, "spotify_uri_query", query)
+                } else if uri.contains("spotify.com") && !values.contains("spotify_url") {
+                    put(mut values, "spotify_url", uri)
+                }
+            }
+        }
+    }
+}
+
+/// Keeps only Apple Music's track identifier in the query.
+priv fn clean_query_url(raw: str) -> str {
+    let hash = try { raw.find("#")? } catch { NotFound => raw.len() }
+    let fragment = raw[hash..raw.len()].clone()
+    let rest = raw[0..hash].clone()
+    let mark = try { rest.find("?")? } catch { NotFound => return raw.clone() }
+    let base = rest[0..mark].clone()
+    let query = after(rest, mark + 1)
+    let kept = if query.is_empty() { raw.clone() } else { "$base$fragment" }
+    let track = try { std.url.query_param(query, "i")? } catch {
+        NotFound => return move kept,
+        Malformed { .. } => return raw.clone(),
+    }
+    if track.is_empty() { return move kept }
+    let out = "$base?"
+    std.url.push_query(mut out, "i", track)
+    "${out.replace("?&", "?")}$fragment"
+}
+
+/// Decodes a response body as `map[string]any` or `*ResponseTrack` and encodes it again.
+priv fn decode_body(body: str, typed: bool) -> str fails { DecodeFailure } {
+    if syntax_error(body) is .Some(message) { fail DecodeFailure { message: message.clone() } }
+    let doc = try { std.json.Doc.parse(body)? } catch {
+        error => fail DecodeFailure { message: error.format() },
+    }
+    let root = doc.root()
+    if root.is_null() { return if typed { "{}" } else { "null" } }
+    if !root.is_object() {
+        let target = if typed { "models.ResponseTrack" } else { "map[string]interface {}" }
+        fail DecodeFailure { message: "json: cannot unmarshal ${json_kind(root)} into Go value of type $target" }
+    }
+    if typed { return typed_struct(root, "ResponseTrack", "ResponseTrack")? }
+    any_value(root)
+}
+
+/// Indents like Go's `json.Encoder` with two spaces.
+priv fn indented(compact: str) -> str {
+    let text = try { std.json.format_pretty(compact)? } catch { std.json.Bad { .. } => compact.clone() }
+    "${text.trim_end()}\n"
+}

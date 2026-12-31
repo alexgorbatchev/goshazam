@@ -1,0 +1,157 @@
+namespace goshazam_cli
+
+// The messages of Go's JSON scanner for a body that is not valid JSON.
+
+priv struct Scan {
+    text: str
+    at: u64
+}
+
+priv struct SyntaxFault { message: str }
+
+priv fn peek(scan: Scan) -> u8 {
+    if scan.at < scan.text.len() { scan.text.byte(scan.at) } else { 0 }
+}
+
+priv fn fault(scan: Scan, context: str) -> SyntaxFault {
+    if scan.at >= scan.text.len() { return SyntaxFault { message: "unexpected end of JSON input" } }
+    let start = scan.text.floor_char_boundary(scan.at)
+    let code: u32 = std.text.decode_char(scan.text, start).c
+    let shown = ""
+    if code == 39 { shown.push("\\'") }
+    else if code == 34 { shown.push("\"") }
+    else {
+        let quoted = go_quote("${scan.text[start..start + std.text.decode_char(scan.text, start).len]}")
+        shown.push(quoted[1..quoted.len() - 1].clone())
+    }
+    SyntaxFault { message: "invalid character '$shown' $context" }
+}
+
+priv fn skip_space(mut scan: Scan) {
+    while peek(scan) == 32 || peek(scan) == 9 || peek(scan) == 10 || peek(scan) == 13 { scan.at += 1 }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+priv fn is_hex(b: u8) -> bool { is_digit(b) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) }
+
+priv fn scan_string(mut scan: Scan) fails { SyntaxFault } {
+    scan.at += 1
+    while true {
+        let b = peek(scan)
+        if scan.at >= scan.text.len() || b < 32 { fail fault(scan, "in string literal") }
+        scan.at += 1
+        if b == 34 { return }
+        if b != 92 { continue }
+        let escape = peek(scan)
+        let start = scan.at - 1
+        if escape == 117 {
+            scan.at += 1
+            for _ in 0u64..4 {
+                if !is_hex(peek(scan)) { fail bad_escape(scan, start, 6) }
+                scan.at += 1
+            }
+        } else if escape == 98 || escape == 102 || escape == 110 || escape == 114 || escape == 116
+            || escape == 92 || escape == 47 || escape == 34 {
+            scan.at += 1
+        } else {
+            fail bad_escape(scan, start, 2)
+        }
+    }
+}
+
+priv fn bad_escape(scan: Scan, start: u64, width: u64) -> SyntaxFault {
+    if scan.at >= scan.text.len() { return SyntaxFault { message: "unexpected end of JSON input" } }
+    let end = scan.text.floor_char_boundary(std.num.min(start + width, scan.text.len()))
+    SyntaxFault { message: "invalid escape sequence `${scan.text[start..end]}` in string" }
+}
+
+priv fn scan_digits(mut scan: Scan, context: str) fails { SyntaxFault } {
+    if !is_digit(peek(scan)) { fail fault(scan, context) }
+    while is_digit(peek(scan)) { scan.at += 1 }
+}
+
+priv fn scan_number(mut scan: Scan) fails { SyntaxFault } {
+    if peek(scan) == 45 { scan.at += 1 }
+    if peek(scan) == 48 { scan.at += 1 } else { scan_digits(mut scan, "in numeric literal")? }
+    if peek(scan) == 46 {
+        scan.at += 1
+        scan_digits(mut scan, "after decimal point in numeric literal")?
+    }
+    if peek(scan) == 101 || peek(scan) == 69 {
+        scan.at += 1
+        if peek(scan) == 43 || peek(scan) == 45 { scan.at += 1 }
+        scan_digits(mut scan, "in exponent of numeric literal")?
+    }
+}
+
+priv fn scan_word(mut scan: Scan, word: str) fails { SyntaxFault } {
+    for index in 1u64..word.len() {
+        scan.at += 1
+        if peek(scan) != word.byte(index) {
+            let wanted = word[index..index + 1].clone()
+            fail fault(scan, "in literal $word (expecting '$wanted')")
+        }
+    }
+    scan.at += 1
+}
+
+priv fn scan_value(mut scan: Scan, depth: u64) fails { SyntaxFault } {
+    skip_space(mut scan)
+    if depth > 10000 { fail SyntaxFault { message: "exceeded max depth" } }
+    let b = peek(scan)
+    if b == 123 {
+        scan.at += 1
+        skip_space(mut scan)
+        if peek(scan) == 125 { scan.at += 1; return }
+        while true {
+            skip_space(mut scan)
+            if peek(scan) != 34 { fail fault(scan, "looking for beginning of object key string") }
+            scan_string(mut scan)?
+            skip_space(mut scan)
+            if peek(scan) != 58 { fail fault(scan, "after object key") }
+            scan.at += 1
+            scan_value(mut scan, depth + 1)?
+            skip_space(mut scan)
+            if peek(scan) == 125 { scan.at += 1; return }
+            if peek(scan) != 44 { fail fault(scan, "after object key:value pair") }
+            scan.at += 1
+        }
+    } else if b == 91 {
+        scan.at += 1
+        skip_space(mut scan)
+        if peek(scan) == 93 { scan.at += 1; return }
+        while true {
+            scan_value(mut scan, depth + 1)?
+            skip_space(mut scan)
+            if peek(scan) == 93 { scan.at += 1; return }
+            if peek(scan) != 44 { fail fault(scan, "after array element") }
+            scan.at += 1
+        }
+    } else if b == 34 {
+        scan_string(mut scan)?
+    } else if b == 45 || is_digit(b) {
+        scan_number(mut scan)?
+    } else if b == 116 {
+        scan_word(mut scan, "true")?
+    } else if b == 102 {
+        scan_word(mut scan, "false")?
+    } else if b == 110 {
+        scan_word(mut scan, "null")?
+    } else {
+        fail fault(scan, "looking for beginning of value")
+    }
+}
+
+/// `.None` when Go would accept the text.
+priv fn syntax_error(body: str) -> Option<str> {
+    let scan = Scan { text: body.clone(), at: 0 }
+    try {
+        scan_value(mut scan, 0)?
+        skip_space(mut scan)
+        if scan.at < scan.text.len() { fail fault(scan, "after top-level value") }
+    } catch {
+        SyntaxFault { message } => return .Some(move message),
+    }
+    .None
+}

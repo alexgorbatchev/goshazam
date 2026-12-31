@@ -1,0 +1,508 @@
+namespace goshazam_cli
+
+// The command line surface of the Go binary (cobra and pflag), reproduced so that
+// parsing, help, diagnostics and shell completion behave the same way.
+
+priv const ROOT: u64 = 0
+priv const COMPLETION: u64 = 1
+priv const HELP: u64 = 2
+priv const RECOGNIZE: u64 = 3
+priv const RELATED: u64 = 4
+priv const SIGNATURE: u64 = 5
+priv const UPGRADE: u64 = 6
+priv const BASH: u64 = 7
+priv const FISH: u64 = 8
+priv const POWERSHELL: u64 = 9
+priv const ZSH: u64 = 10
+priv const COMPLETE: u64 = 11
+priv const NONE: u64 = 99
+
+priv struct Flag {
+    name: str
+    short: str
+    usage: str
+    boolean: bool
+}
+
+priv struct Parsed {
+    values: Map<str, str>
+    args: Vec<str>
+    dashed: bool
+}
+
+priv struct FlagError { message: str }
+
+priv struct Invocation {
+    command: u64
+    operand: str
+    json: bool
+    country: str
+    language: str
+    proxy: str
+}
+
+priv struct Reply {
+    stdout: str
+    stderr: str
+    status: u8
+}
+
+priv enum Action {
+    Print { reply: Reply },
+    Run { invocation: Invocation },
+}
+
+priv fn command_name(id: u64) -> str {
+    match id {
+        1 => "completion",
+        2 => "help",
+        3 => "recognize",
+        4 => "related",
+        5 => "signature",
+        6 => "upgrade",
+        7 => "bash",
+        8 => "fish",
+        9 => "powershell",
+        10 => "zsh",
+        11 => "__complete",
+        _ => "goshazam",
+    }
+}
+
+priv fn command_path(id: u64) -> str {
+    if id == ROOT { return "goshazam" }
+    if id >= BASH && id <= ZSH { return "goshazam completion ${command_name(id)}" }
+    "goshazam ${command_name(id)}"
+}
+
+priv fn summary(id: u64) -> str {
+    match id {
+        1 => "Generate the autocompletion script for the specified shell",
+        2 => "Help about any command",
+        3 => "Recognize music from an audio file (WAV, MP3, OGG, FLAC, M4A, etc.)",
+        4 => "Find similar/related tracks for a Shazam track ID",
+        5 => "Generate Shazam Data URI signature from audio file",
+        6 => "Upgrade goshazam CLI binary to the latest released version",
+        7 => "Generate the autocompletion script for bash",
+        8 => "Generate the autocompletion script for fish",
+        9 => "Generate the autocompletion script for powershell",
+        10 => "Generate the autocompletion script for zsh",
+        _ => "",
+    }
+}
+
+priv fn children(id: u64) -> Vec<u64> {
+    match id {
+        0 => [COMPLETION, HELP, RECOGNIZE, RELATED, SIGNATURE, UPGRADE],
+        1 => [BASH, FISH, POWERSHELL, ZSH],
+        _ => [],
+    }
+}
+
+priv fn find_child(parent: u64, name: str) -> u64 {
+    for child in children(parent) {
+        if command_name(child) == name { return child }
+        if child == UPGRADE && (name == "self-update" || name == "update-self") { return child }
+    }
+    NONE
+}
+
+priv fn help_page(id: u64) -> str {
+    match id {
+        1 => HELP_COMPLETION.clone(),
+        2 => HELP_HELP.clone(),
+        3 => HELP_RECOGNIZE.clone(),
+        4 => HELP_RELATED.clone(),
+        5 => HELP_SIGNATURE.clone(),
+        6 => HELP_UPGRADE.clone(),
+        7 => HELP_BASH.clone(),
+        8 => HELP_FISH.clone(),
+        9 => HELP_POWERSHELL.clone(),
+        10 => HELP_ZSH.clone(),
+        _ => HELP_ROOT.clone(),
+    }
+}
+
+priv fn usage_block(id: u64) -> str {
+    if id == COMPLETE { return USAGE_COMPLETE.clone() }
+    let page = help_page(id)
+    let at = try { page.find("\nUsage:\n")? } catch { NotFound => return page.clone() }
+    page[at + 1..page.len()].clone()
+}
+
+priv fn flag(name: str, short: str, usage: str, boolean: bool) -> Flag {
+    Flag { name: name.clone(), short: short.clone(), usage: usage.clone(), boolean }
+}
+
+priv fn persistent_flags() -> Vec<Flag> {
+    [
+        flag("country", "", "Catalog country code (e.g. US, GB)", false),
+        flag("json", "", "Output raw JSON", true),
+        flag("language", "", "Preferred language (e.g. en-US)", false),
+        flag("proxy", "", "HTTP/HTTPS/SOCKS5 proxy URL", false),
+    ]
+}
+
+/// Flags the command defines itself; `help` and `version` exist only once the command runs.
+priv fn local_flags(id: u64, initialized: bool) -> Vec<Flag> {
+    let flags: Vec<Flag> = []
+    if initialized { flags.push(flag("help", "h", "help for ${command_name(id)}", true)) }
+    if id >= BASH && id <= ZSH {
+        flags.push(flag("no-descriptions", "", "disable completion descriptions", true))
+    }
+    if initialized && id == ROOT { flags.push(flag("version", "v", "version for goshazam", true)) }
+    move flags
+}
+
+priv fn all_flags(id: u64, initialized: bool) -> Vec<Flag> {
+    let flags = persistent_flags()
+    for item in local_flags(id, initialized) { flags.push(item.clone()) }
+    move flags
+}
+
+priv fn lookup_long(flags: Vec<Flag>, name: str) -> Option<Flag> {
+    for item in flags {
+        if item.name == name { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn lookup_short(flags: Vec<Flag>, name: str) -> Option<Flag> {
+    for item in flags {
+        if !item.short.is_empty() && item.short == name { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn is_bool_long(flags: Vec<Flag>, name: str) -> bool {
+    if lookup_long(flags, name) is .Some(item) { return item.boolean }
+    false
+}
+
+priv fn is_bool_short(flags: Vec<Flag>, name: str) -> bool {
+    if lookup_short(flags, name) is .Some(item) { return item.boolean }
+    false
+}
+
+priv fn after(text: str, at: u64) -> str {
+    let start = text.floor_char_boundary(at)
+    text[start..text.len()].clone()
+}
+
+/// True when `arg` is a flag whose value is the next argument.
+priv fn takes_next(flags: Vec<Flag>, arg: str) -> bool {
+    if arg.contains("=") { return false }
+    if arg.starts_with("--") { return !is_bool_long(flags, after(arg, 2)) }
+    arg.starts_with("-") && arg.len() == 2 && !is_bool_short(flags, after(arg, 1))
+}
+
+priv fn command_words(args: [str], flags: Vec<Flag>) -> Vec<str> {
+    let words: Vec<str> = []
+    let at = 0u64
+    while at < args.len() {
+        let arg = args[at].clone()
+        at += 1
+        if arg == "--" { break }
+        if takes_next(flags, arg) {
+            if args.len() - at <= 1 { break }
+            at += 1
+        } else if !arg.is_empty() && !arg.starts_with("-") {
+            words.push(move arg)
+        }
+    }
+    move words
+}
+
+priv fn drop_word(args: Vec<str>, word: str, flags: Vec<Flag>) -> Vec<str> {
+    let at = 0u64
+    while at < args.len() {
+        let arg = args[at].clone()
+        if arg == "--" { break }
+        if takes_next(flags, arg) {
+            at += 2
+            continue
+        }
+        if !arg.starts_with("-") && arg == word {
+            let rest: Vec<str> = []
+            for index in 0u64..args.len() {
+                if index != at { rest.push(args[index].clone()) }
+            }
+            return move rest
+        }
+        at += 1
+    }
+    args.clone()
+}
+
+priv struct Found {
+    command: u64
+    args: Vec<str>
+}
+
+priv fn find_command(args: Vec<str>, complete: bool) -> Found {
+    let command = ROOT
+    let rest = args.clone()
+    loop (step: u64 = 0) {
+        let flags = all_flags(command, false)
+        let words = command_words(rest.view_of(), flags)
+        if words.is_empty() { break }
+        let word = words[0].clone()
+        let next = if complete && command == ROOT && (word == "__complete" || word == "__completeNoDesc") {
+            COMPLETE
+        } else {
+            find_child(command, word)
+        }
+        if next == NONE { break }
+        rest = drop_word(rest, word, flags)
+        command = next
+        if command == COMPLETE { break }
+        continue(step + 1)
+    }
+    Found { command, args: move rest }
+}
+
+priv fn hex_digit(value: u64) -> str {
+    let digits = "0123456789abcdef"
+    digits[value..value + 1].clone()
+}
+
+/// Go's `%q` for the ASCII and printable text that reaches these messages.
+priv fn go_quote(text: str) -> str {
+    let out = "\""
+    for char in text.chars() {
+        let code: u32 = char
+        if code == 34 { out.push("\\\"") }
+        else if code == 92 { out.push("\\\\") }
+        else if code == 7 { out.push("\\a") }
+        else if code == 8 { out.push("\\b") }
+        else if code == 9 { out.push("\\t") }
+        else if code == 10 { out.push("\\n") }
+        else if code == 11 { out.push("\\v") }
+        else if code == 12 { out.push("\\f") }
+        else if code == 13 { out.push("\\r") }
+        else if code < 32 || code == 127 {
+            out.push("\\x")
+            out.push(hex_digit(code.to_u64() / 16))
+            out.push(hex_digit(code.to_u64() % 16))
+        } else {
+            std.text.push_char(mut out, char)
+        }
+    }
+    out.push("\"")
+    move out
+}
+
+priv fn go_parse_bool(text: str) -> Option<bool> {
+    match text {
+        "1" | "t" | "T" | "TRUE" | "true" | "True" => .Some(true),
+        "0" | "f" | "F" | "FALSE" | "false" | "False" => .Some(false),
+        _ => .None,
+    }
+}
+
+priv fn set_flag(mut parsed: Parsed, item: Flag, value: str) fails { FlagError } {
+    if item.boolean {
+        let .Some(truth) = go_parse_bool(value) else {
+            let shown = if item.short.is_empty() { "--${item.name}" } else { "-${item.short}, --${item.name}" }
+            fail FlagError { message: "invalid argument ${go_quote(value)} for \"$shown\" flag: must be true or false" }
+        }
+        parsed.values.insert(item.name.clone(), if truth { "true" } else { "false" })
+        return
+    }
+    parsed.values.insert(item.name.clone(), value.clone())
+}
+
+priv fn parse_long(mut parsed: Parsed, flags: Vec<Flag>, args: Vec<str>, at: u64) -> u64 fails { FlagError } {
+    let arg = args[at].clone()
+    let body = after(arg, 2)
+    if body.is_empty() || body.starts_with("-") || body.starts_with("=") {
+        fail FlagError { message: "bad flag syntax: $arg" }
+    }
+    let equals = body.contains("=")
+    let name = body.clone()
+    let value = ""
+    if equals {
+        let cut = try { body.find("=")? } catch { NotFound => body.len() }
+        name = body[0..cut].clone()
+        value = after(body, cut + 1)
+    }
+    let .Some(item) = lookup_long(flags, name) else { fail FlagError { message: "unknown flag: --$name" } }
+    if equals {
+        set_flag(mut parsed, item, value)?
+        return at + 1
+    }
+    if item.boolean {
+        set_flag(mut parsed, item, "true")?
+        return at + 1
+    }
+    if at + 1 >= args.len() { fail FlagError { message: "flag needs an argument: --$name" } }
+    set_flag(mut parsed, item, args[at + 1])?
+    at + 2
+}
+
+priv fn parse_short(mut parsed: Parsed, flags: Vec<Flag>, args: Vec<str>, at: u64) -> u64 fails { FlagError } {
+    let rest = after(args[at], 1)
+    while !rest.is_empty() {
+        let width = std.text.decode_char(rest, 0).len
+        let letter = rest[0..width].clone()
+        let .Some(item) = lookup_short(flags, letter) else {
+            fail FlagError { message: "unknown shorthand flag: '$letter' in -$rest" }
+        }
+        if rest.len() > width + 1 && rest.byte(width) == 61 {
+            set_flag(mut parsed, item, after(rest, width + 1))?
+            return at + 1
+        }
+        if item.boolean {
+            set_flag(mut parsed, item, "true")?
+            rest = after(rest, width)
+            continue
+        }
+        if rest.len() > width {
+            set_flag(mut parsed, item, after(rest, width))?
+            return at + 1
+        }
+        if at + 1 >= args.len() {
+            fail FlagError { message: "flag needs an argument: '$letter' in -$rest" }
+        }
+        set_flag(mut parsed, item, args[at + 1])?
+        return at + 2
+    }
+    at + 1
+}
+
+/// pflag's interspersed parse.
+priv fn parse_flags(flags: Vec<Flag>, args: Vec<str>) -> Parsed fails { FlagError } {
+    let parsed = Parsed { values: Map.new(), args: [], dashed: false }
+    let at = 0u64
+    while at < args.len() {
+        let arg = args[at].clone()
+        if arg == "--" {
+            parsed.dashed = true
+            for index in at + 1..args.len() { parsed.args.push(args[index].clone()) }
+            break
+        }
+        if arg.len() < 2 || !arg.starts_with("-") {
+            parsed.args.push(move arg)
+            at += 1
+        } else if arg.starts_with("--") {
+            at = parse_long(mut parsed, flags, args, at)?
+        } else {
+            at = parse_short(mut parsed, flags, args, at)?
+        }
+    }
+    move parsed
+}
+
+priv fn edit_distance(left: str, right: str) -> u64 {
+    let a = std.text.ascii_lower_str(left)
+    let b = std.text.ascii_lower_str(right)
+    let previous: Vec<u64> = []
+    for j in 0u64..b.len() + 1 { previous.push(j) }
+    for i in 1u64..a.len() + 1 {
+        let current: Vec<u64> = [i]
+        for j in 1u64..b.len() + 1 {
+            let cost: u64 = if a.byte(i - 1) == b.byte(j - 1) { 0 } else { 1 }
+            let best = std.num.min(previous[j - 1] + cost, previous[j] + 1)
+            current.push(std.num.min(best, current[j - 1] + 1))
+        }
+        previous = move current
+    }
+    previous[b.len()]
+}
+
+priv fn suggestions(typed: str) -> str {
+    let found = ""
+    for child in children(ROOT) {
+        if child == HELP { continue }
+        let name = command_name(child)
+        if edit_distance(typed, name) <= 2
+            || std.text.ascii_lower_str(name).starts_with(std.text.ascii_lower_str(typed)) {
+            found.push("\t$name\n")
+        }
+    }
+    if found.is_empty() { return "" }
+    "\n\nDid you mean this?\n$found"
+}
+
+priv fn printed(stdout: str) -> Action {
+    Action.Print { reply: Reply { stdout: stdout.clone(), stderr: "", status: 0 } }
+}
+
+priv fn refused(command: u64, message: str, usage: bool) -> Action {
+    let stderr = "Error: $message\n"
+    if usage { stderr.push("${usage_block(command)}\n") }
+    Action.Print { reply: Reply { stdout: "", stderr: move stderr, status: 1 } }
+}
+
+priv fn unknown_command(typed: str) -> str {
+    "unknown command ${go_quote(typed)} for \"goshazam\"${suggestions(typed)}"
+}
+
+priv fn can_backquote(text: str) -> bool {
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b == 96 || b == 127 || (b < 32 && b != 9) { return false }
+    }
+    true
+}
+
+priv fn help_topic(args: Vec<str>) -> Action {
+    let found = find_command(args, false)
+    if found.command == ROOT && !command_words(found.args.view_of(), all_flags(ROOT, false)).is_empty() {
+        let shown: Vec<str> = []
+        for arg in args {
+            shown.push(if can_backquote(arg) { "`$arg`" } else { go_quote(arg) })
+        }
+        let stderr = "Unknown help topic [${std.text.join(shown, " ")}]\n${USAGE_ROOT_BARE}"
+        return Action.Print { reply: Reply { stdout: "", stderr: move stderr, status: 0 } }
+    }
+    printed(help_page(found.command))
+}
+
+priv fn value_or(parsed: Parsed, name: str, fallback: str) -> str {
+    parsed.values.get_cloned(name) ?? fallback.clone()
+}
+
+priv fn execute(command: u64, args: Vec<str>) -> Action {
+    let parsed = try { parse_flags(all_flags(command, true), args)? } catch {
+        FlagError { message } => return refused(command, message, command != UPGRADE),
+    }
+    if value_or(parsed, "help", "false") == "true" { return printed(help_page(command)) }
+    if command == ROOT && value_or(parsed, "version", "false") == "true" { return printed("0.8.0\n") }
+    if command == ROOT || command == COMPLETION { return printed(help_page(command)) }
+    if command == HELP { return help_topic(parsed.args) }
+    if command == RECOGNIZE || command == SIGNATURE || command == RELATED {
+        if parsed.args.len() != 1 {
+            return refused(command, "accepts 1 arg(s), received ${parsed.args.len()}", true)
+        }
+    }
+    if command >= BASH && command <= ZSH {
+        if !parsed.args.is_empty() {
+            let message = "unknown command ${go_quote(parsed.args[0])} for \"${command_path(command)}\""
+            return refused(command, message, true)
+        }
+        return printed(script(command, value_or(parsed, "no-descriptions", "false") == "true"))
+    }
+    Action.Run { invocation: Invocation {
+        command,
+        operand: parsed.args.get_cloned(0) ?? "",
+        json: value_or(parsed, "json", "false") == "true",
+        country: value_or(parsed, "country", "GB"),
+        language: value_or(parsed, "language", "en-US"),
+        proxy: value_or(parsed, "proxy", ""),
+    } }
+}
+
+priv fn dispatch(args: Vec<str>, describe: bool) -> Action {
+    let found = find_command(args, true)
+    if found.command == COMPLETE { return complete(args, found.args, describe) }
+    if found.command == ROOT {
+        let words = command_words(found.args.view_of(), all_flags(ROOT, false))
+        if !words.is_empty() {
+            let message = unknown_command(words[0])
+            let stderr = "Error: $message\nRun 'goshazam --help' for usage.\n"
+            return Action.Print { reply: Reply { stdout: "", stderr: move stderr, status: 1 } }
+        }
+    }
+    execute(found.command, found.args)
+}

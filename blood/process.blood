@@ -1,0 +1,70 @@
+namespace goshazam_cli
+
+// Child processes that an interrupt can stop.
+
+priv const POLL_NS: u64 = 20000000
+
+priv struct Captured {
+    /// Empty on success, otherwise Go's description of how the process ended.
+    status: str
+    stdout: Vec<u8>
+    stderr: Vec<u8>
+}
+
+priv fn check(cancel: std.tasks.CancelSource) fails { Interrupted } {
+    if cancel.is_cancelled() { fail Interrupted {} }
+}
+
+priv fn drain(mut child: std.sys.IoChild, errors: bool, cancel: std.tasks.CancelSource)
+    -> Vec<u8> fails { std.sys.IoError, Interrupted } {
+    let buffer = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    while true {
+        check(cancel)?
+        chunk.clear()
+        let read = try {
+            if errors { child.read_stderr_within(mut chunk, POLL_NS)? } else { child.read_stdout_within(mut chunk, POLL_NS)? }
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .TimedOut { continue }
+                fail std.sys.IoError { kind, path }
+            },
+        }
+        if read == 0 { break }
+        buffer.push_bytes(chunk.view_of())
+    }
+    std.bytes.Bytes.into_vec(move buffer)
+}
+
+priv fn capture(cmd: std.sys.Command, input: [u8], cancel: std.tasks.CancelSource) -> Captured
+    needs { std.sys.Process } fails { std.sys.IoError, Interrupted } {
+    check(cancel)?
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    })?
+    defer std.sys.IoChild.abort(move child)
+    // A child that fails before reading its input reports that through its exit status.
+    try { child.write_all(input)? } catch {
+        std.sys.IoError { kind, path } => if !(kind is .BrokenPipe) { fail std.sys.IoError { kind, path } },
+    }
+    child.close_stdin()
+    let stdout = drain(mut child, false, cancel)?
+    let stderr = drain(mut child, true, cancel)?
+    while true {
+        check(cancel)?
+        let exit = try { child.wait_within(POLL_NS)? } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .TimedOut { continue }
+                fail std.sys.IoError { kind, path }
+            },
+        }
+        if exit is .Some(status) {
+            let ended = match status {
+                .Code { code } => if code == 0 { "" } else { "exit status $code" },
+                _ => "signal: killed",
+            }
+            return Captured { status: move ended, stdout: move stdout, stderr: move stderr }
+        }
+    }
+    fail std.sys.IoError { kind: .Invalid, path: cmd.program.clone() }
+}

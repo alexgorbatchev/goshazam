@@ -1,0 +1,221 @@
+namespace goshazam_cli
+
+// Shazam requests as the Go client sends them, carried by curl.
+
+priv const BODY_LIMIT: u64 = 16777216
+
+priv struct Response {
+    status: u64
+    body: str
+}
+
+priv struct Request {
+    method: str
+    url: str
+    body: str
+    language: str
+    proxy: str
+}
+
+priv fn user_agents() -> Vec<str> {
+    [
+        "Dalvik/2.1.0 (Linux; U; Android 5.0.2; VS980 4G Build/LRX22G)",
+        "Dalvik/1.6.0 (Linux; U; Android 4.4.2; SM-T210 Build/KOT49H)",
+        "Dalvik/2.1.0 (Linux; U; Android 5.1.1; SM-P905V Build/LMY47X)",
+        "Dalvik/1.6.0 (Linux; U; Android 4.4.4; Vodafone Smart Tab 4G Build/KTU84P)",
+        "Dalvik/1.6.0 (Linux; U; Android 4.4.4; SM-G360H Build/KTU84P)",
+        "Dalvik/2.1.0 (Linux; U; Android 5.0.2; SM-S920L Build/LRX22G)",
+        "Dalvik/2.1.0 (Linux; U; Android 5.0; Fire Pro Build/LRX21M)",
+        "Dalvik/2.1.0 (Linux; U; Android 5.0; SM-N9005 Build/LRX21V)",
+        "Dalvik/2.1.0 (Linux; U; Android 6.0.1; SM-G920F Build/MMB29K)",
+        "Dalvik/1.6.0 (Linux; U; Android 4.4.2; SM-G7102 Build/KOT49H)",
+        "Dalvik/2.1.0 (Linux; U; Android 5.0; SM-G900F Build/LRX21T)",
+        "Dalvik/2.1.0 (Linux; U; Android 6.0.1; SM-G928F Build/MMB29K)",
+        "Dalvik/2.1.0 (Linux; U; Android 5.1.1; SM-J500FN Build/LMY48B)",
+        "Dalvik/2.1.0 (Linux; U; Android 5.1.1; Coolpad 3320A Build/LMY47V)",
+        "Dalvik/1.6.0 (Linux; U; Android 4.4.4; SM-J110F Build/KTU84P)",
+        "Dalvik/1.6.0 (Linux; U; Android 4.4.2; SAMSUNG-SGH-I747 Build/KOT49H)",
+        "Dalvik/1.6.0 (Linux; U; Android 4.4.2; SAMSUNG-SM-T337A Build/KOT49H)",
+        "Dalvik/1.6.0 (Linux; U; Android 4.3; SGH-T999 Build/JSS15J)",
+        "Dalvik/2.1.0 (Linux; U; Android 6.0.1; D6603 Build/23.5.A.0.570)",
+        "Dalvik/2.1.0 (Linux; U; Android 5.1.1; SM-J700H Build/LMY48B)",
+        "Dalvik/1.6.0 (Linux; U; Android 4.4.2; HTC6600LVW Build/KOT49H)",
+        "Dalvik/2.1.0 (Linux; U; Android 5.1.1; SM-N910G Build/LMY47X)",
+        "Dalvik/2.1.0 (Linux; U; Android 5.1.1; SM-N910T Build/LMY47X)",
+        "Dalvik/1.6.0 (Linux; U; Android 4.4.4; C6903 Build/14.4.A.0.157)",
+        "Dalvik/2.1.0 (Linux; U; Android 6.0.1; SM-G920F Build/MMB29K)",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+        "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    ]
+}
+
+priv fn random_below(bound: std.rand.Bound) -> u64 needs { std.sys.Random } {
+    try { std.rand.below(bound)? } catch { std.os.Errno { .. } => 0u64 }
+}
+
+priv fn request_id() -> str needs { std.sys.Random } fails { Failure } {
+    let id = try { std.Uuid.v4()? } catch { _ => fail Failure { message: "could not generate a request ID" } }
+    id.text().replace("a", "A").replace("b", "B").replace("c", "C").replace("d", "D").replace("e", "E").replace("f", "F")
+}
+
+/// Go escapes the bytes a URL path cannot carry; `?` and `#` still start a query or fragment.
+priv fn path_escape(text: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    for index in 0u64..text.len() {
+        let b = text.byte(index)
+        let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if plain || (b < 128 && has_byte("-_.~!$&'()*+,/:;=?#@[]%", b)) {
+            out.push(text[index..index + 1].clone())
+        } else {
+            let high = b.to_u64() >> 4
+            let low = b.to_u64() & 15
+            out.push("%")
+            out.push(hex[high..high + 1])
+            out.push(hex[low..low + 1])
+        }
+    }
+    move out
+}
+
+priv fn has_byte(text: str, wanted: u8) -> bool {
+    for index in 0u64..text.len() {
+        if text.byte(index) == wanted { return true }
+    }
+    false
+}
+
+priv fn has_control(text: str) -> bool {
+    for index in 0u64..text.len() {
+        let b = text.byte(index)
+        if (b < 32 && b != 9) || b == 127 { return true }
+    }
+    false
+}
+
+priv fn pause(millis: u64, cancel: std.tasks.CancelSource) needs { std.sys.Clock } fails { Interrupted } {
+    let deadline = std.sys.Clock.now().saturating_add(millis * 1000000)
+    while true {
+        check(cancel)?
+        let remaining = deadline.saturating_sub(std.sys.Clock.now())
+        if remaining == 0 { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(remaining, POLL_NS).to_i64() })
+    }
+}
+
+priv fn curl_command(request: Request) -> std.sys.Command needs { std.sys.Random } fails { Failure } {
+    if has_control(request.language) {
+        fail Failure { message: "request failed: ${request.method} \"${request.url}\": net/http: invalid header field value for \"Accept-Language\"" }
+    }
+    let agents = user_agents()
+    let agent = agents[random_below(std.rand.Bound(agents.len()))].clone()
+    let cmd = std.sys.command("curl")
+    cmd.args = [
+        "--disable", "--silent", "--show-error", "--globoff", "--proto", "=https,http", "--location",
+        "--compressed", "--max-time", "30", "--max-filesize", "$BODY_LIMIT", "--write-out", "%{http_code}",
+        "--header", "X-Shazam-Platform: IPHONE",
+        "--header", "X-Shazam-AppVersion: 14.1.0",
+        "--header", "Accept: */*",
+        "--header", "Accept-Language: ${request.language}",
+        "--header", "Accept-Encoding: gzip, deflate",
+        "--header", "User-Agent: $agent",
+    ]
+    cmd.timeout_ns = 31000000000
+    if !request.body.is_empty() {
+        for part in ["--header", "Content-Type: application/json", "--data-binary", "@-"] { cmd.args.push(part.clone()) }
+    }
+    if !request.proxy.is_empty() {
+        cmd.args.push("--proxy")
+        cmd.args.push(request.proxy.clone())
+    }
+    cmd.args.push("--url")
+    cmd.args.push(request.url.clone())
+    move cmd
+}
+
+/// Five attempts with Go's backoff; transport failures and 429 or 5xx are retried.
+priv fn send(request: Request, cancel: std.tasks.CancelSource) -> Response
+    needs { std.sys.Clock, std.sys.Process, std.sys.Random } fails { Failure, Interrupted } {
+    let reason = ""
+    for attempt in 1u64..=5 {
+        let cmd = curl_command(request)?
+        let output = try { capture(cmd, std.bytes.of_str(request.body).view_of(), cancel)? } catch {
+            std.sys.IoError { .. } => fail Failure { message: "request failed: could not execute curl" },
+            _ => ?,
+        }
+        check(cancel)?
+        if output.status.is_empty() {
+            let count: u64 = output.stdout.len()
+            if count < 3 { fail Failure { message: "request failed: curl returned no HTTP status" } }
+            let text = std.text.from_utf8_lossy(output.stdout[..count])
+            let split = text.floor_char_boundary(text.len() - 3)
+            let status = try { std.text.parse_u64(text[split..text.len()])? } catch {
+                _ => fail Failure { message: "request failed: curl returned an invalid HTTP status" },
+            }
+            let body = text[0..split].clone()
+            let retry = status == 429 || status == 500 || status == 502 || status == 503 || status == 504
+            if retry && attempt < 5 {
+                reason = "shazam api error (status $status): $body"
+            } else if status >= 400 {
+                fail Failure { message: "shazam api error (status $status): $body" }
+            } else {
+                return Response { status, body: move body }
+            }
+        } else {
+            let detail = std.text.from_utf8_lossy(output.stderr.view_of()).trim()
+            reason = "request failed: ${request.method} \"${request.url}\": $detail"
+            if attempt == 5 { break }
+        }
+        let base = 500u64 << (attempt - 1)
+        let jittered = base * (800 + random_below(std.rand.Bound(401))) / 1000
+        pause(std.num.min(jittered, 10000), cancel)?
+    }
+    fail Failure { message: move reason }
+}
+
+@derive(std.Json)
+priv struct SignaturePayload {
+    uri: str
+    samplems: u64
+}
+
+@derive(std.Json)
+priv struct RecognitionPayload {
+    timezone: str
+    signature: SignaturePayload
+    timestamp: i64
+    context: std.json.Value
+    geolocation: std.json.Value
+}
+
+priv fn recognition_request(uri: str, samplems: u64, invocation: Invocation) -> Request
+    needs { std.sys.Clock, std.sys.Random } fails { Failure } {
+    let first = request_id()?
+    let second = request_id()?
+    let language = path_escape(invocation.language)
+    let country = path_escape(invocation.country)
+    let url = "https://amp.shazam.com/discovery/v5/$language/$country/iphone/-/tag/$first/$second?sync=true&webv3=true&sampling=true&connected=&shazamapiversion=v3&sharehub=true&hubv5minorversion=v5.1&hidelb=true&video=v3"
+    let payload = RecognitionPayload {
+        timezone: "Europe/Moscow",
+        signature: SignaturePayload { uri: uri.clone(), samplems },
+        timestamp: std.time.wall_ns() / 1000000,
+        context: std.json.object().finish(),
+        geolocation: std.json.object().finish(),
+    }
+    Request {
+        method: "Post", url: move url, body: std.json.encode(payload),
+        language: invocation.language.clone(), proxy: invocation.proxy.clone(),
+    }
+}
+
+priv fn related_request(id: i64, invocation: Invocation) -> Request {
+    let language = path_escape(invocation.language)
+    let country = path_escape(invocation.country)
+    let url = "https://cdn.shazam.com/shazam/v3/$language/$country/web/-/tracks/track-similarities-id-$id?startFrom=0&pageSize=10&connected=&channel="
+    Request {
+        method: "Get", url: move url, body: "",
+        language: invocation.language.clone(), proxy: invocation.proxy.clone(),
+    }
+}

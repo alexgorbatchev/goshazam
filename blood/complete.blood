@@ -1,0 +1,172 @@
+namespace goshazam_cli
+
+// Shell completion: the generated scripts and the hidden `__complete` request.
+
+priv fn script(command: u64, plain: bool) -> str {
+    let text = match command {
+        7 => SCRIPT_BASH.clone(),
+        8 => SCRIPT_FISH.clone(),
+        9 => SCRIPT_POWERSHELL.clone(),
+        _ => SCRIPT_ZSH.clone(),
+    }
+    if !plain { return move text }
+    for request in ["__complete ${"$"}{args", "__complete ${"$"}{words", "__complete ${"$"}args[2", "__complete ${"$"}Arguments"] {
+        text = text.replace(request, request.replace("__complete ", "__completeNoDesc "))
+    }
+    move text
+}
+
+priv struct Completions {
+    lines: Vec<str>
+    directive: u8
+    error: str
+}
+
+priv fn failed(message: str) -> Completions {
+    Completions { lines: [], directive: 0, error: message.clone() }
+}
+
+priv fn is_flag_arg(arg: str) -> bool {
+    (arg.len() >= 3 && arg.starts_with("--")) || (arg.len() >= 2 && arg.starts_with("-") && arg.byte(1) != 45)
+}
+
+priv fn subcommand_lines(command: u64, prefix: str, mut lines: Vec<str>) {
+    for child in children(command) {
+        let name = command_name(child)
+        if name.starts_with(prefix) { lines.push("$name\t${summary(child)}") }
+    }
+}
+
+priv struct FlagValue {
+    named: bool
+    args: Vec<str>
+    word: str
+    unsupported: str
+}
+
+/// Cobra's `checkIfFlagCompletion`: is the word being typed the value of a flag?
+priv fn flag_value(flags: Vec<Flag>, args: Vec<str>, last: str) -> FlagValue {
+    let result = FlagValue { named: false, args: args.clone(), word: last.clone(), unsupported: "" }
+    let name = ""
+    let equals = false
+    if last.starts_with("-") {
+        if !last.contains("=") { return move result }
+        let cut = try { last.find("=")? } catch { NotFound => last.len() }
+        name = if last.starts_with("--") { last[2..cut].clone() } else { last[last.floor_char_boundary(cut - 1)..cut].clone() }
+        result.word = after(last, cut + 1)
+        equals = true
+    }
+    if name.is_empty() && !args.is_empty() {
+        let previous = args[args.len() - 1].clone()
+        if is_flag_arg(previous) && !previous.contains("=") {
+            name = if previous.starts_with("--") { after(previous, 2) } else { after(previous, previous.len() - 1) }
+            result.args.clear()
+            for index in 0u64..args.len() - 1 { result.args.push(args[index].clone()) }
+        }
+    }
+    if name.is_empty() { return move result }
+    let found = if name.len() == 1 { lookup_short(flags, name) } else { Option<Flag>.None }
+    if found.is_none() { found = lookup_long(flags, name) }
+    let .Some(item) = found else {
+        result.args = args.clone()
+        result.word = last.clone()
+        result.unsupported = name.clone()
+        return move result
+    }
+    if !equals && item.boolean {
+        result.args = args.clone()
+        return move result
+    }
+    result.named = true
+    move result
+}
+
+priv fn completions(typed: Vec<str>) -> Completions {
+    let last = typed[typed.len() - 1].clone()
+    let before: Vec<str> = []
+    for index in 0u64..typed.len() - 1 { before.push(typed[index].clone()) }
+    let found = find_command(before, false)
+    let command = found.command
+    if command == ROOT && !command_words(found.args.view_of(), all_flags(ROOT, false)).is_empty() {
+        return failed("unable to find a command for arguments: [${std.text.join(before, " ")}]")
+    }
+    let flags = all_flags(command, true)
+    let value = flag_value(flags, found.args, last)
+
+    let extended = value.args.clone()
+    extended.push("--")
+    let first = try { parse_flags(flags, extended)?.args.len() } catch { FlagError { .. } => 0u64 }
+    let parsed = try { parse_flags(flags, value.args)? } catch {
+        FlagError { message } => {
+            return failed("Error while parsing flags from args [${std.text.join(value.args, " ")}]: $message")
+        },
+    }
+    let flag_completion = first <= parsed.args.len()
+    if !value.unsupported.is_empty() && flag_completion {
+        return failed("Subcommand '${command_name(command)}' does not support flag '${value.unsupported}'")
+    }
+    if parsed.values.contains("help") || parsed.values.contains("version") {
+        return Completions { lines: [], directive: 4, error: "" }
+    }
+    let lines: Vec<str> = []
+    let word = value.word.clone()
+    if !value.named && word.starts_with("-") && !word.contains("=") && flag_completion {
+        // Inherited flags come first; on the root they are its own, sorted with the rest.
+        let listed: Vec<Flag> = []
+        if command == ROOT {
+            for name in ["country", "help", "json", "language", "proxy", "version"] {
+                if lookup_long(flags, name) is .Some(item) { listed.push(move item) }
+            }
+        } else {
+            for item in persistent_flags() { listed.push(item.clone()) }
+            for item in local_flags(command, true) { listed.push(item.clone()) }
+        }
+        for item in listed {
+            if parsed.values.contains(item.name) { continue }
+            if "--${item.name}".starts_with(word) { lines.push("--${item.name}\t${item.usage}") }
+            if !item.short.is_empty() && "-${item.short}".starts_with(word) {
+                lines.push("-${item.short}\t${item.usage}")
+            }
+        }
+        return Completions { lines: move lines, directive: 4, error: "" }
+    }
+    let directive: u8 = 0
+    if !value.named {
+        if parsed.args.is_empty() && !parsed.values.contains("no-descriptions") && !children(command).is_empty() {
+            subcommand_lines(command, word, mut lines)
+            directive = 4
+        }
+        if command == HELP {
+            let topic = find_command(parsed.args, false)
+            if !(topic.command == ROOT && !command_words(topic.args.view_of(), all_flags(ROOT, false)).is_empty()) {
+                subcommand_lines(topic.command, word, mut lines)
+            }
+            directive = 4
+        }
+        if command == COMPLETION || (command >= BASH && command <= ZSH) { directive = 4 }
+    }
+    Completions { lines: move lines, directive, error: "" }
+}
+
+priv fn complete(all: Vec<str>, args: Vec<str>, describe: bool) -> Action {
+    // The request name itself has already been removed from `args`.
+    if args.is_empty() { return refused(COMPLETE, "requires at least 1 arg(s), only received 0", true) }
+    let words = command_words(all.view_of(), all_flags(ROOT, false))
+    let plain = !describe || (!words.is_empty() && words[0] == "__completeNoDesc")
+    let result = completions(args)
+    let stdout = ""
+    for line in result.lines {
+        let text = line.clone()
+        if plain {
+            let cut = try { text.find("\t")? } catch { NotFound => text.len() }
+            text = text[0..cut].clone()
+        }
+        stdout.push("${text.trim()}\n")
+    }
+    stdout.push(":${result.directive}\n")
+    let stderr = ""
+    if !result.error.is_empty() { stderr.push("[Debug] [Error] ${result.error}\n") }
+    let name = if result.directive == 4 { "ShellCompDirectiveNoFileComp" } else { "ShellCompDirectiveDefault" }
+    stderr.push("Completion ended with directive: $name\n")
+    Action.Print { reply: Reply { stdout: move stdout, stderr: move stderr, status: 0 } }
+}

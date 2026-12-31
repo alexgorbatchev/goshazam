@@ -1,0 +1,27 @@
+// Test-only: added to a build of the original with `go build -overlay`. It sends the two
+// Shazam hosts to the loopback fixture and refuses every other destination.
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+)
+
+type loopback struct{ base http.RoundTripper }
+
+func (l loopback) RoundTrip(request *http.Request) (*http.Response, error) {
+	host := request.URL.Host
+	if host != "amp.shazam.com" && host != "cdn.shazam.com" {
+		return nil, fmt.Errorf("test transport refuses %s", host)
+	}
+	clone := request.Clone(request.Context())
+	clone.URL.Scheme = "http"
+	clone.URL.Host = os.Getenv("GOSHAZAM_STUB")
+	clone.Host = host
+	return l.base.RoundTrip(clone)
+}
+
+func init() {
+	http.DefaultTransport = loopback{http.DefaultTransport}
+}
