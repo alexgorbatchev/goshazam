@@ -17,12 +17,10 @@ Interrupting a command stops its FFmpeg or curl process and exits 130 (SIGINT) o
 
 ## Differences from the Go binary
 
-- `upgrade` fails: no Blood release is published, and the Go release assets are Go binaries.
+- `upgrade` installs the latest release of `alexgorbatchev/goshazam`. No release pipeline publishes Blood builds, so from the default source it installs the Go program.
+- A failed connection is worded as Go words lookup, refusal and timeout failures. Other transport and TLS failures carry curl's description.
 - Integers above 2^53 in `related --json` and in unmodeled response maps keep their digits. The Go binary rounds them.
-- A failed connection is described by curl instead of Go's network library.
-- A response larger than 16 MiB is refused.
-- Shell completion ignores `BASH_COMP_DEBUG_FILE`.
 
 ## Tests
 
-`just blood check` runs the unit tests and then compares both compiled binaries: `tests/argv.py` over argument vectors, and `tests/parity.py` over generated audio and loopback responses. The original is built with a test transport through `go build -overlay` and the port gets a curl wrapper, so neither reaches a hosted service.
+`just blood check` runs the unit tests and then compares both compiled binaries: `tests/argv.py` over argument vectors, `tests/parity.py` over generated audio and loopback responses, and `tests/upgrade-parity.py` over self-update and connection failures. No test reaches a hosted service, and self-update only replaces a temporary copy.

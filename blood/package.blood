@@ -6,6 +6,12 @@ Package {
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep {
+            name: "cli_deps"
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "6c5a29b5164c4ff52be1ebdbeb4dac442b7b41f0" }
+            caps: [.Env, .Fs, .Process]
+            allow_ffi: true
+        },
+        Dep {
             name: "shazam"
             source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git", rev: "88768b2ea529b1008a1b143c3358363ef822463c" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]

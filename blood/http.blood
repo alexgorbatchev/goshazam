@@ -2,8 +2,6 @@ namespace goshazam_cli
 
 // Shazam requests as the Go client sends them, carried by curl.
 
-priv const BODY_LIMIT: u64 = 16777216
-
 priv struct Response {
     status: u64
     body: str
@@ -15,6 +13,8 @@ priv struct Request {
     body: str
     language: str
     proxy: str
+    /// The proxy a failed connection names: `--proxy`, else the one the environment sets.
+    via: str
 }
 
 priv fn user_agents() -> Vec<str> {
@@ -114,7 +114,7 @@ priv fn curl_command(request: Request) -> std.sys.Command needs { std.sys.Random
     let cmd = std.sys.command("curl")
     cmd.args = [
         "--disable", "--silent", "--show-error", "--globoff", "--proto", "=https,http", "--location",
-        "--compressed", "--max-time", "30", "--max-filesize", "$BODY_LIMIT", "--write-out", "%{http_code}",
+        "--compressed", "--max-time", "30", "--write-out", "%{http_code}",
         "--header", "X-Shazam-Platform: IPHONE",
         "--header", "X-Shazam-AppVersion: 14.1.0",
         "--header", "Accept: */*",
@@ -133,6 +133,53 @@ priv fn curl_command(request: Request) -> std.sys.Command needs { std.sys.Random
     cmd.args.push("--url")
     cmd.args.push(request.url.clone())
     move cmd
+}
+
+/// Host and port of an HTTP address, with the scheme's default port.
+priv struct Endpoint {
+    scheme: str
+    host: str
+    port: str
+}
+
+priv fn endpoint(url: str) -> Endpoint {
+    let parts = url.split("://")
+    let scheme = if parts.len() > 1 { parts[0].clone() } else { "http" }
+    let rest = parts[parts.len() - 1].split("/")[0].split("?")[0].clone()
+    let credentials = rest.split("@")
+    let authority = credentials[credentials.len() - 1].clone()
+    let fallback = if scheme == "https" { "443" } else if scheme.starts_with("socks") { "1080" } else { "80" }
+    let pieces = authority.split(":")
+    if pieces.len() < 2 || authority.ends_with("]") {
+        return Endpoint { scheme: move scheme, host: move authority, port: fallback.clone() }
+    }
+    let port = pieces[pieces.len() - 1].clone()
+    let host = authority[..authority.len() - port.len() - 1].clone()
+    Endpoint { scheme: move scheme, host: move host, port: move port }
+}
+
+/// A failed connection worded as Go's `net/http` words it, from curl's exit status.
+priv fn network_error(status: str, detail: str, request: Request) -> str {
+    let proxied = !request.via.is_empty()
+    let dialed = if proxied { endpoint(request.via) } else { endpoint(request.url) }
+    // Go reports an unreachable proxy the same way whatever its scheme.
+    let dial = if proxied { "proxyconnect tcp: dial tcp" } else { "dial tcp" }
+    match status {
+        "exit status 5" | "exit status 6" => "$dial: lookup ${dialed.host}: no such host",
+        "exit status 7" => "$dial ${dialed.host}:${dialed.port}: connect: connection refused",
+        "exit status 28" => "context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
+        "exit status 52" => "EOF",
+        _ => detail.clone(),
+    }
+}
+
+/// Go and curl both take the proxy for an HTTPS request from these variables.
+priv fn with_environment_proxy(move request: Request) -> Request needs { std.sys.Env } {
+    let result = move request
+    if result.via.is_empty() {
+        result.via = std.sys.Env.var("HTTPS_PROXY") ?? (std.sys.Env.var("https_proxy") ?? "")
+    }
+    move result
 }
 
 /// Five attempts with Go's backoff; transport failures and 429 or 5xx are retried.
@@ -164,7 +211,8 @@ priv fn send(request: Request, cancel: std.tasks.CancelSource) -> Response
                 return Response { status, body: move body }
             }
         } else {
-            let detail = std.text.from_utf8_lossy(output.stderr.view_of()).trim()
+            let curl = std.text.from_utf8_lossy(output.stderr.view_of()).trim()
+            let detail = network_error(output.status, curl, request)
             reason = "request failed: ${request.method} \"${request.url}\": $detail"
             if attempt == 5 { break }
         }
@@ -206,7 +254,7 @@ priv fn recognition_request(uri: str, samplems: u64, invocation: Invocation) -> 
     }
     Request {
         method: "Post", url: move url, body: std.json.encode(payload),
-        language: invocation.language.clone(), proxy: invocation.proxy.clone(),
+        language: invocation.language.clone(), proxy: invocation.proxy.clone(), via: invocation.proxy.clone(),
     }
 }
 
@@ -216,6 +264,6 @@ priv fn related_request(id: i64, invocation: Invocation) -> Request {
     let url = "https://cdn.shazam.com/shazam/v3/$language/$country/web/-/tracks/track-similarities-id-$id?startFrom=0&pageSize=10&connected=&channel="
     Request {
         method: "Get", url: move url, body: "",
-        language: invocation.language.clone(), proxy: invocation.proxy.clone(),
+        language: invocation.language.clone(), proxy: invocation.proxy.clone(), via: invocation.proxy.clone(),
     }
 }

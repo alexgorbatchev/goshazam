@@ -19,6 +19,7 @@ test:
     blood --frozen build -o ../bin/goshazam-blood
     python3 tests/argv.py ../bin/goshazam ../bin/goshazam-blood
     python3 tests/parity.py ../bin/goshazam-blood
+    python3 tests/upgrade-parity.py ../bin/goshazam-blood
     python3 tests/cancellation.py ../bin/goshazam-blood
 
 check:

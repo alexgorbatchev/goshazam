@@ -65,7 +65,7 @@ priv fn recognize(invocation: Invocation, cancel: std.tasks.CancelSource) -> str
     let .Some(found) = signature else { return recognition_text("{}", invocation.json)? }
     let samplems = found.number_samples.to_u64() * 1000 / found.sample_rate.to_u64()
     let body = try {
-        let request = recognition_request(signature_uri(found)?, samplems, invocation)?
+        let request = with_environment_proxy(recognition_request(signature_uri(found)?, samplems, invocation)?)
         let response = send(request, cancel)?
         if response.status == 204 { fail Failure { message: NO_CONTENT.clone() } }
         decoded(response.body, true)?
@@ -77,15 +77,18 @@ priv fn recognize(invocation: Invocation, cancel: std.tasks.CancelSource) -> str
 }
 
 priv fn related(invocation: Invocation, cancel: std.tasks.CancelSource) -> str
-    needs { std.sys.Clock, std.sys.Process, std.sys.Random } fails { Failure, Interrupted } {
-    let response = send(related_request(parse_track_id(invocation.operand)?, invocation), cancel)?
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random } fails { Failure, Interrupted } {
+    let request = with_environment_proxy(related_request(parse_track_id(invocation.operand)?, invocation))
+    let response = send(request, cancel)?
     let body = if response.status == 204 { "{\"tracks\":[]}" } else { decoded(response.body, false)? }
     related_text(body, invocation.json)?
 }
 
 priv fn run_command(invocation: Invocation, cancel: std.tasks.CancelSource) -> str
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Failure, Interrupted } {
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio,
+        cli_deps.SelfSys } fails { Failure, Interrupted } {
     match invocation.command {
+        UPGRADE => upgrade(cancel)?,
         3 => recognize(invocation, cancel)?,
         4 => related(invocation, cancel)?,
         _ => run_signature(invocation, cancel)?,
@@ -117,7 +120,7 @@ priv fn watch_interrupts(ready: std.sync.Channel<bool>, cancel: std.tasks.Cancel
 /// Runs a command so an interrupt stops its child processes. Returns the exit status.
 priv fn run_interruptible(invocation: Invocation) -> u8
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
-        std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+        std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, cli_deps.SelfSys } {
     let cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move cancel)
     let terminated = std.tasks.CancelSource.new()
@@ -139,14 +142,17 @@ priv fn run_interruptible(invocation: Invocation) -> u8
 }
 
 priv fn finish(invocation: Invocation, cancel: std.tasks.CancelSource, terminated: std.tasks.CancelSource) -> u8
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio,
+        cli_deps.SelfSys } {
     let output = try {
         let text = run_command(invocation, cancel)?
         check(cancel)?
         move text
     } catch {
         Failure { message } => {
-            return write(Reply { stdout: "", stderr: "Error: $message\n${usage_block(invocation.command)}\n", status: 1 })
+            // Go silences the usage text for a failed upgrade.
+            let usage = if invocation.command == UPGRADE { "" } else { "${usage_block(invocation.command)}\n" }
+            return write(Reply { stdout: "", stderr: "Error: $message\n$usage", status: 1 })
         },
         Interrupted {} => return if terminated.is_cancelled() { 143u8 } else { 130u8 },
     }
@@ -164,16 +170,78 @@ priv fn write(reply: Reply) -> u8 needs { std.sys.Stdio } {
     reply.status
 }
 
-priv fn upgrade() -> Reply {
-    Reply {
-        stdout: "Checking for newer goshazam release (current version: 0.8.0)...\n",
-        stderr: "Error: upgrade failed: no Blood release of goshazam is published\n",
-        status: 1,
+priv const VERSION: str = "0.8.0"
+priv const OWNER: str = "alexgorbatchev"
+priv const REPOSITORY: str = "goshazam"
+
+/// Go's wording for a failed `godeps.UpgradeSelf`.
+priv fn upgrade_error(failure: cli_deps.SelfError, executable: str) -> str {
+    let resolving = "resolving latest release for $OWNER/$REPOSITORY"
+    match failure {
+        .Discovery { status } =>
+            "$resolving: could not resolve latest release tag for $OWNER/$REPOSITORY (HTTP status $status)",
+        .Connect { url } => "$resolving: querying latest release redirect from $url: Head \"$url\": connection failed",
+        .Asset { first_url, first, name, tag, .. } => {
+            let cause = match first {
+                .Status { code } => "download failed with HTTP $code from $first_url",
+                .Transport => "downloading $first_url: Get \"$first_url\": connection failed",
+                .Missing => "binary \"$name\" not found in tar archive",
+                .Archive => "creating gzip reader: gzip: invalid header",
+            }
+            "downloading latest $OWNER/$REPOSITORY release $tag: installing $name from $first_url: $cause"
+        },
+        .Staging { detail, url, tag, .. } => {
+            let program = try { std.path.file_name(executable)? } catch { std.NotFound {} => REPOSITORY.clone() }
+            let staged = "$executable.tmp"
+            let cause = "creating output binary ${go_quote(staged)}: open $staged: ${std.text.ascii_lower_str(detail)}"
+            "downloading latest $OWNER/$REPOSITORY release $tag: installing $program from $url: $cause"
+        },
+        .Filesystem { path, detail } => "moving binary into place at ${go_quote(path)}: $detail",
+        .InvalidBase | .InvalidName => "resolving running executable path: invalid executable name",
+        .Unsupported => "resolving running executable path: not supported on this platform",
+        .Cancelled => "context canceled",
     }
 }
 
+priv fn upgrade(cancel: std.tasks.CancelSource) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, cli_deps.SelfSys } fails { Failure, Interrupted } {
+    write(Reply { stdout: "Checking for newer goshazam release (current version: $VERSION)...\n", stderr: "", status: 0 })
+    let channel = cli_deps.SelfChannel { owner: OWNER.clone(), repository: REPOSITORY.clone() }
+    let program = try { cli_deps.running_executable()? } catch {
+        failure => fail Failure { message: "upgrade failed: ${upgrade_error(failure, "")}" },
+    }
+    let outcome = try {
+        cli_deps.self_update(channel, VERSION, program, .Some(cancel))?
+    } catch {
+        failure => {
+            check(cancel)?
+            fail Failure { message: "upgrade failed: ${upgrade_error(failure, program)}" }
+        },
+    }
+    match outcome {
+        .Current => "goshazam is already up to date (version $VERSION).\n",
+        .Installed { version } => "Successfully upgraded goshazam to version $version!\n",
+    }
+}
+
+/// Go appends every completion error to the file named by `BASH_COMP_DEBUG_FILE`.
+priv fn log_completion_error(stderr: str) needs { std.sys.Env, std.sys.Fs } {
+    if !stderr.starts_with("[Debug] [Error] ") { return }
+    let .Some(path) = std.sys.Env.var("BASH_COMP_DEBUG_FILE") else { return }
+    if path.is_empty() { return }
+    let line = stderr.split("\n")[0].clone()
+    // As in Go, a log that cannot be written does not fail the completion.
+    let _written = try append_line(path, line)
+}
+
+priv fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let log = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move log)
+    std.sys.Fs.write_all(log, std.bytes.of_str("$line\n"))?
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } { entry() }
+    provide { std.sys.Host, std.tasks.PoolTasks, cli_deps.SelfSys } { entry() }
 }
 
 priv fn describes_completions() -> bool needs { std.sys.Env } {
@@ -185,13 +253,12 @@ priv fn describes_completions() -> bool needs { std.sys.Env } {
 }
 
 priv fn entry() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,
-    std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, cli_deps.SelfSys } {
     match dispatch(std.os.args(), describes_completions()) {
-        .Print { reply } => write(reply),
-        .Run { invocation } => if invocation.command == UPGRADE {
-            write(upgrade())
-        } else {
-            run_interruptible(invocation)
+        .Print { reply } => {
+            log_completion_error(reply.stderr)
+            write(reply)
         },
+        .Run { invocation } => run_interruptible(invocation),
     }
 }
