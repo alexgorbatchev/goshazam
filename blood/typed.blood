@@ -202,17 +202,13 @@ priv fn string_map(node: std.json.DocNode, at: str) -> str fails { DecodeFailure
     "{${std.text.join(members, ",")}}"
 }
 
-/// A `map[string]any` round trip: sorted keys and Go number spelling. Integers keep their
-/// digits, where Go would round those beyond 2^53.
+/// A `map[string]any` round trip: sorted keys and Go number spelling. Go decodes every number
+/// as a float64, so integers beyond 2^53 are rounded here too.
 priv fn any_value(node: std.json.DocNode) -> str {
     if node.is_null() { return "null" }
     if node.as_bool() is .Some(truth) { return if truth { "true" } else { "false" } }
     if node.as_str() is .Some(text) { return quoted(text) }
-    if node.is_number() {
-        let text = raw_text(node)
-        if is_integer(text) { return move text }
-        return go_float(node.as_f64() ?? 0.0f64)
-    }
+    if node.is_number() { return go_float(node.as_f64() ?? 0.0f64) }
     if node.is_array() {
         let items: Vec<str> = []
         for index in 0u64..node.len() {
@@ -381,6 +377,47 @@ priv fn clean_query_url(raw: str) -> str {
     "${out.replace("?&", "?")}$fragment"
 }
 
+/// Go's error for the first number under `node` that no float64 can hold. It names a struct
+/// field when an object holds the number, and only the path when an array does.
+priv fn number_overflow(node: std.json.DocNode, path: str, field: bool) -> Option<str> {
+    if node.is_number() {
+        if node.as_f64() is .Some(value) && value.is_finite() { return .None }
+        let shown = if field { "Go struct field $path" } else { path.clone() }
+        return .Some("json: cannot unmarshal number ${raw_text(node)} into $shown of type float64")
+    }
+    if node.is_array() {
+        for index in 0u64..node.len() {
+            if node.at(index) is .Some(element)
+                && number_overflow(element, "$path.$index", false) is .Some(message) {
+                return .Some(message.clone())
+            }
+        }
+    }
+    if node.is_object() {
+        let fields = node.fields()
+        while fields.next(node) is .Some(member) {
+            if number_overflow(member.value, "$path.${member.key_str()}", true) is .Some(message) {
+                return .Some(message.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// The only untyped part of a recognition response is each hub option's beacon data.
+priv fn beacon_overflow(root: std.json.DocNode) -> Option<str> {
+    let .Some(track) = root.get("track") else { return .None }
+    let .Some(hub) = track.get("hub") else { return .None }
+    let .Some(options) = hub.get("options") else { return .None }
+    for index in 0u64..options.len() {
+        if options.at(index) is .Some(choice) && choice.get("beacondata") is .Some(data)
+            && number_overflow(data, "Alias.hub.options.$index.beacondata", true) is .Some(message) {
+            return .Some(message.clone())
+        }
+    }
+    .None
+}
+
 /// Decodes a response body as `map[string]any` or `*ResponseTrack` and encodes it again.
 priv fn decode_body(body: str, typed: bool) -> str fails { DecodeFailure } {
     if syntax_error(body) is .Some(message) { fail DecodeFailure { message: message.clone() } }
@@ -393,6 +430,8 @@ priv fn decode_body(body: str, typed: bool) -> str fails { DecodeFailure } {
         let target = if typed { "models.ResponseTrack" } else { "map[string]interface {}" }
         fail DecodeFailure { message: "json: cannot unmarshal ${json_kind(root)} into Go value of type $target" }
     }
+    let overflow = if typed { beacon_overflow(root) } else { number_overflow(root, "", true) }
+    if overflow is .Some(message) { fail DecodeFailure { message: message.clone() } }
     if typed { return typed_struct(root, "ResponseTrack", "ResponseTrack")? }
     any_value(root)
 }

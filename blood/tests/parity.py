@@ -166,6 +166,9 @@ RECOGNITIONS = [
     [(200, json.dumps({"matches": [{}], "track": {}}))],
     [(200, json.dumps({"matches": [], "track": {"title": "x"}}))],
     [(200, json.dumps({"matches": [{}], "track": None, "retryms": 3000}))],
+    *[[(200, '{"matches": [{}], "track": {"key": "1", "hub": {"options": [{}, {"beacondata": %s}]}}}' % data)]
+      for data in ('{"n": 9007199254740993, "deep": [12345678901234567890]}', '{"n": 1e400}',
+                   '{"x": {"y": [1e400]}}')],
     [(200, "{}")],
     [(200, "null")],
     [(201, "{\"tagid\": \"created\"}")],
@@ -198,6 +201,11 @@ RELATED = [
     [(403, "no")],
     # Go reads a response of any size.
     [(200, '{"tracks": [], "pad": "' + "x" * 17_000_000 + '"}')],
+    # Go decodes every number in an untyped document as a float64.
+    [(200, '{"tracks": [], "ids": [9007199254740993, -9007199254740995, 12345678901234567890,'
+           ' 123456789012345678901234567890, 18446744073709551615, -0, 0, 5.0, 2E3]}')],
+    *[[(200, body)] for body in ('{"tracks": [], "huge": 1e400}', '{"a": {"b": [1, -1e400]}}',
+                                 '{"a": [{"b": 1e400}], "c": 1e500}', '{"a": [[1e400]]}')],
 ]
 
 

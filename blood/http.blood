@@ -169,8 +169,44 @@ priv fn network_error(status: str, detail: str, request: Request) -> str {
         "exit status 7" => "$dial ${dialed.host}:${dialed.port}: connect: connection refused",
         "exit status 28" => "context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
         "exit status 52" => "EOF",
+        "exit status 35" => handshake_error(detail),
+        "exit status 56" => proxy_error(detail),
+        "exit status 60" => certificate_error(detail),
         _ => detail.clone(),
     }
+}
+
+/// A TLS handshake failure. LibreSSL reports a reply that is not TLS as a protocol version
+/// alert, so that one keeps curl's description.
+priv fn handshake_error(detail: str) -> str {
+    if detail.contains("alert handshake failure") { return "remote error: tls: handshake failure" }
+    // The connection closed during the handshake, as LibreSSL and OpenSSL name it.
+    if detail.contains("SSL_ERROR_SYSCALL") || detail.contains("unexpected eof") { return "EOF" }
+    detail.clone()
+}
+
+/// An untrusted chain. An expired or wrongly named certificate from a trusted issuer keeps
+/// curl's description: Go words those from certificate fields curl does not report.
+priv fn certificate_error(detail: str) -> str {
+    for marker in ["self signed certificate", "self-signed certificate", "unable to get local issuer"] {
+        if detail.contains(marker) {
+            return "tls: failed to verify certificate: x509: certificate signed by unknown authority"
+        }
+    }
+    detail.clone()
+}
+
+/// A proxy that refused or dropped the tunnel. Go reports the refusal's status text alone.
+priv fn proxy_error(detail: str) -> str {
+    if detail.contains("Proxy CONNECT aborted") { return "unexpected EOF" }
+    for (code, text) in [("400", "Bad Request"), ("401", "Unauthorized"), ("403", "Forbidden"), ("404", "Not Found"),
+        ("405", "Method Not Allowed"), ("407", "Proxy Authentication Required"), ("429", "Too Many Requests"),
+        ("500", "Internal Server Error"), ("502", "Bad Gateway"), ("503", "Service Unavailable"),
+        ("504", "Gateway Timeout")] {
+        if detail.contains("CONNECT tunnel failed, response $code")
+            || detail.contains("Received HTTP code $code from proxy after CONNECT") { return text.clone() }
+    }
+    detail.clone()
 }
 
 /// Go and curl both take the proxy for an HTTPS request from these variables.

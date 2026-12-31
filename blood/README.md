@@ -18,8 +18,7 @@ Interrupting a command stops its FFmpeg or curl process and exits 130 (SIGINT) o
 ## Differences from the Go binary
 
 - `upgrade` installs the latest release of `alexgorbatchev/goshazam`. No release pipeline publishes Blood builds, so from the default source it installs the Go program.
-- A failed connection is worded as Go words lookup, refusal and timeout failures. Other transport and TLS failures carry curl's description.
-- Integers above 2^53 in `related --json` and in unmodeled response maps keep their digits. The Go binary rounds them.
+- A failed connection is worded as Go words lookup, refusal, timeout, proxy refusal, handshake alert, closed connection and untrusted certificate failures. An expired or wrongly named certificate from a trusted issuer, a reply that is not TLS, and other transport failures carry curl's description.
 
 ## Tests
 

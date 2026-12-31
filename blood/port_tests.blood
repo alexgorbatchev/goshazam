@@ -23,8 +23,8 @@ test "typed decoding keeps Go field order, omissions and derived fields" {
     assert decode_body(body, true)? == "{\"retryms\":0,\"track\":{\"key\":\"7\",\"title\":\"\\u003ca\\u003e\",\"shazam_url\":\"https://www.shazam.com/track/7\",\"spotify_uri_query\":\"x\",\"spotify_uri\":\"spotify:search:x\",\"share\":{},\"hub\":{\"providers\":[{\"actions\":[{\"uri\":\"spotify:search:x\"}]}]}}}"
 }
 
-test "map decoding sorts keys and keeps integers exact" {
-    assert decode_body("{\"b\":9007199254740993,\"a\":1.50e0,\"b\":9007199254740993}", false)? == "{\"a\":1.5,\"b\":9007199254740993}"
+test "map decoding sorts keys and rounds numbers to float64 as Go does" {
+    assert decode_body("{\"b\":9007199254740993,\"a\":1.50e0,\"b\":9007199254740993}", false)? == "{\"a\":1.5,\"b\":9007199254740992}"
     assert go_float(0.00001f64) == "0.00001"
     assert go_float(1e21f64) == "1e+21"
     assert go_float(-2.5e-9f64) == "-2.5e-9"
