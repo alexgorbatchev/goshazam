@@ -1,36 +1,36 @@
 # goshazam task automation
 
-default: test
+set dotenv-load := false
 
-# Run tests
-test:
-    go test -v -race ./...
+default:
+    @just --list
 
-# Run tests with coverage
-coverage:
-    go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...
-    go tool cover -func=coverage.txt
+# Download pinned Blood dependencies
+setup:
+    blood --frozen pkg fetch
 
-# Run linter / static analysis
-lint:
-    go vet ./...
-
-# Tidy dependencies
-tidy:
-    go mod tidy -diff
-
-# Run the Blood port's recipes
-blood *args:
-    just --justfile blood/justfile {{ args }}
-
-# Build CLI or library examples
+# Build bin/goshazam
 build:
     mkdir -p bin
-    go build -o bin/goshazam ./cmd/goshazam
+    blood --frozen build --release -o bin/goshazam
 
-# Download project dependencies for local development
-setup:
-    go mod download
+# Run from source
+run *args:
+    blood --frozen run -- {{ args }}
+
+# Static analysis
+lint:
+    blood --frozen check
+    blood --frozen lint
+
+# Unit and behavioral tests
+test: build
+    blood --frozen test --engine native --guard
+    python3 tests/cancellation.py bin/goshazam
+    python3 tests/upgrade.py bin/goshazam
+
+# Validate without modifying tracked files
+check: lint test
 
 # Remove ignored, reinstallable outputs and expired scratch files
 clean:

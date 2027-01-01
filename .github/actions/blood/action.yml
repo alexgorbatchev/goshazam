@@ -1,0 +1,39 @@
+name: Set up Blood
+description: Installs the Blood version that package.blood names, checked against its published checksum
+runs:
+  using: composite
+  steps:
+    - id: version
+      shell: bash
+      run: |
+        version=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' package.blood)
+        test -n "$version"
+        case "$(uname -sm)" in
+          "Linux x86_64") host=linux-x86_64 ;;
+          "Linux aarch64") host=linux-arm64 ;;
+          "Darwin arm64") host=macos-arm64 ;;
+        esac
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "archive=blood-$version-$host.tar.gz" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/blood
+        key: ${{ steps.version.outputs.archive }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+        ARCHIVE: ${{ steps.version.outputs.archive }}
+      run: |
+        cd "$RUNNER_TEMP"
+        base="https://github.com/anomalyco/blood/releases/download/v$VERSION"
+        curl -fsSL --retry 3 -O "$base/$ARCHIVE" -O "$base/SHA256SUMS.txt"
+        grep "  $ARCHIVE\$" SHA256SUMS.txt > archive.sha256
+        shasum -a 256 -c archive.sha256
+        mkdir -p "$HOME/.local/blood"
+        tar -xzf "$ARCHIVE" -C "$HOME/.local/blood"
+    - shell: bash
+      run: |
+        echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+        "$HOME/.local/blood/blood" --version

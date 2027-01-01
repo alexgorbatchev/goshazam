@@ -1,18 +1,12 @@
-# ShazamIO submodule / reference
-/ShazamIO
-
 # Binaries
 bin/
 dist/
-*.exe
-*.dll
-*.so
-*.dylib
 
-# Test artifacts & coverage
-*.test
-*.out
-coverage.txt
+# Blood store and cache
+.blood/
+.blood-cache/
+
+# Test artifacts & scratch
 .tmp/
 .workspaces/
 
