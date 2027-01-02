@@ -13,8 +13,8 @@ Lock {
       name: "cli_deps"
       url: "https://github.com/alexgorbatchev/cli-deps-blood.git"
       version: "0.1.0"
-      commit: "92bccec0703c0c70e51d9f19a92a3fce6ff4346d"
-      hash: "blake3:9bc7b00618a65be04d3f3b646ff997305fc307857841749896425d7214587b48"
+      commit: "e321f22390219b575024d1bf8ac9de3d94817abe"
+      hash: "blake3:51b8888e0ea5695aa6f12e9b46a1499e78d79efd97ea3e67d8bb7d19c8401029"
       deps: ["tar", "zip"]
       caps: [.Env, .Fs, .Process]
       allow_ffi: true
@@ -23,8 +23,8 @@ Lock {
       name: "shazam"
       url: "https://github.com/alexgorbatchev/shazam-blood.git"
       version: "0.1.0"
-      commit: "468f2a4dd50fa04a8824ddb2d05f1d62640006da"
-      hash: "blake3:fea66b31b9b959f8a7420da6b0bf7f857192a11b9cc43fcb61f62ba1c7715c11"
+      commit: "9431c84bb6d68513bdc471fbcb9ba47f0d3f5fb1"
+      hash: "blake3:f6e4a0df56cd9e69ddf6e70f5cfb2c7e1136d28bc7cb1d918a0a7cebb1279218"
       deps: ["audio"]
       caps: [.Clock, .Env, .Fs, .Process, .Random]
     }

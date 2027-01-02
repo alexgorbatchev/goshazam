@@ -50,7 +50,7 @@ def interrupt(binary, args, tools, state, marker, signum):
 
 
 def stall(path, marker, command):
-    path.write_text(f"#!{sys.executable}\nimport os, pathlib, signal, sys\n"
+    path.write_text(f"#!{sys.executable} -B\nimport os, pathlib, signal, sys\n"
                     f"pathlib.Path({str(marker)!r}).write_text(str(os.getpid()))\n{command}\n")
     path.chmod(0o700)
 

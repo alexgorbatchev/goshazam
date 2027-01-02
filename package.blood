@@ -7,13 +7,13 @@ Package {
     deps: [
         Dep {
             name: "cli_deps"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "92bccec0703c0c70e51d9f19a92a3fce6ff4346d" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "e321f22390219b575024d1bf8ac9de3d94817abe" }
             caps: [.Env, .Fs, .Process]
             allow_ffi: true
         },
         Dep {
             name: "shazam"
-            source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git", rev: "468f2a4dd50fa04a8824ddb2d05f1d62640006da" }
+            source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git", rev: "9431c84bb6d68513bdc471fbcb9ba47f0d3f5fb1" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]
         },
     ]
