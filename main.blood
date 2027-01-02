@@ -241,7 +241,25 @@ priv fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.I
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, cli_deps.SelfSys } { entry() }
+    provide { std.sys.Host } {
+        // Open a watcher on the main thread before the worker pool exists: on Linux
+        // watched signals are blocked per-thread via sigprocmask and read from a
+        // non-blocking signalfd, so opening here makes every worker thread inherit the
+        // blocked mask and lets the per-command watcher read SIGINT/SIGTERM instead of
+        // the process dying with the signal. On macOS this is a harmless extra watcher.
+        let guard = try { std.sys.Signals.open([.Int, .Term])? } catch {
+            std.sys.IoError { kind, .. } => {
+                let _ = std.sys.Stdio.eprintln("Could not watch for termination signals: ${kind.message()}")
+                return 1u8
+            },
+        }
+        defer {
+            try { std.sys.Signals.close(move guard)? } catch {
+                std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln(kind.message()),
+            }
+        }
+        provide { std.tasks.PoolTasks, cli_deps.SelfSys } { entry() }
+    }
 }
 
 priv fn describes_completions() -> bool needs { std.sys.Env } {
