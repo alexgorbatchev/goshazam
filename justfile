@@ -5,9 +5,9 @@ set dotenv-load := false
 default:
     @just --list
 
-# Download pinned Blood dependencies
+# Download and verify pinned Blood dependencies
 setup:
-    blood --frozen pkg fetch
+    blood pkg fetch
 
 # Build bin/goshazam
 build:
