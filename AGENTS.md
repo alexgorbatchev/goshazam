@@ -9,7 +9,7 @@ Blood CLI for Shazam audio fingerprinting and track recognition. Recognize a son
 - Validate: `just check` (check, lint, unit and behavioral tests); unit tests only: `just test`
 - Remove build output: `just clean`
 
-Development requires the Blood version in `package.blood` (0.0.28), Clang 16 or newer (`$BLOOD_CC`), `just`, Python 3 and `curl`. Audio other than PCM WAV needs `ffmpeg` on `PATH` at run time.
+Development requires the Blood version in `package.blood` (0.0.30), Clang 16 or newer (`$BLOOD_CC`), `just`, Python 3 and `curl`. Audio other than PCM WAV needs `ffmpeg` on `PATH` at run time.
 
 ## Layout
 

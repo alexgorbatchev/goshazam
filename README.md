@@ -27,7 +27,7 @@ goshazam upgrade
 
 ### Build from source
 
-Requires Blood 0.0.28 (see [anomalyco/blood](https://github.com/anomalyco/blood) for the installer) and [just](https://github.com/casey/just):
+Requires Blood 0.0.30 (see [anomalyco/blood](https://github.com/anomalyco/blood) for the installer) and [just](https://github.com/casey/just):
 
 ```bash
 just setup   # fetch pinned dependencies
